@@ -15,6 +15,9 @@
 !/api/
 !/.env.example
 !/README.md
+!/app.py
+!/requirements.txt
+!/pyproject.toml
 
 **/.env
 **/.env.*

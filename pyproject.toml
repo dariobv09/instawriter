@@ -1,0 +1,8 @@
+[project]
+name = "instawriter"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = ["fastapi>=0.115,<1"]
+
+[tool.vercel]
+entrypoint = "app:app"
