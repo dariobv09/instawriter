@@ -1,0 +1,49 @@
+{
+  "pagina_mm": [
+    210,
+    297
+  ],
+  "tinta_rgb": [
+    0,
+    0,
+    0
+  ],
+  "tamano_pt": 15,
+  "primera_base_mm": 27,
+  "limite_superior_tinta_mm": 22,
+  "inicio_x_mm": 15,
+  "limite_izquierdo_mm": 15,
+  "limite_derecho_mm": 200,
+  "limite_inferior_tinta_mm": 287,
+  "paso_cuadricula_mm": 5,
+  "entre_lineas_mm": 10,
+  "numero_a_texto_mm": 10,
+  "entre_parrafos_mm": 10,
+  "antes_de_numero_mm": 15,
+  "margenes_simetricos_cara_dorso": false,
+  "reflejar_texto_dorso": false,
+  "calibracion_fisica_verificada": false,
+  "origen_cuadricula_y_mm": 22,
+  "caras_impares": {
+    "inicio_x_mm": 15,
+    "limite_derecho_mm": 200
+  },
+  "caras_pares": {
+    "inicio_x_mm": 15,
+    "limite_derecho_mm": 195
+  },
+  "primera_base_segun_altura": true,
+  "motor_actual": "maquetar_oxford_caras.py",
+  "tolerancia_final_palabra_mm": 2,
+  "esquinas_inferiores": {
+    "desde_y_mm": 277,
+    "inicio_x_mm": 25,
+    "limite_impar_mm": 190,
+    "limite_par_mm": 185
+  },
+  "referencia_ajuste": "Fotos impresas del usuario; correcciones relativas de -10 mm en impares y +5 mm en pares. Zonas inferiores aproximadas.",
+  "desplazamiento_impresion_x_mm": {
+    "impares": 4,
+    "pares": -2
+  }
+}

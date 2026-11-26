@@ -1,0 +1,27 @@
+# Private handwriting data stays local. Explicitly allow source files only.
+/*
+!/.gitignore
+!/crear_plantilla.py
+!/crear_plantilla_v2.py
+!/base_letra/
+/base_letra/*
+!/base_letra/*.py
+!/base_letra/requirements.txt
+!/base_letra/oxford_config.json
+
+# Allow the future application and database migrations.
+!/web/
+!/supabase/
+!/api/
+!/.env.example
+!/README.md
+
+**/.env
+**/.env.*
+!**/.env.example
+**/node_modules/
+**/.next/
+**/.vercel/
+**/.venv/
+**/__pycache__/
+**/*.pyc
