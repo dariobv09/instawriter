@@ -2,30 +2,20 @@
 import os
 import time
 import asyncio
+from pathlib import Path
 import httpx
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="InstaWriter", docs_url=None, redoc_url=None, openapi_url=None)
+WEB = Path(__file__).resolve().parent / "web"
+app.mount("/assets", StaticFiles(directory=WEB), name="assets")
 
 
 @app.get("/", response_class=HTMLResponse)
 async def home():
-    return """<!doctype html>
-<html lang="es"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>InstaWriter</title>
-<style>
-body { margin:0; background:#faf9f6; color:#202820; font-family:system-ui,sans-serif; }
-main { max-width:680px; margin:15vh auto; padding:32px; }
-h1 { font-size:clamp(38px,8vw,64px); letter-spacing:-2px; }
-p { font-size:19px; line-height:1.6; }
-.status { color:#53614f; font-size:15px; }
-</style></head><body><main>
-<p class="status">En preparación</p><h1>InstaWriter</h1>
-<p>Tus palabras, con tu propia letra.</p>
-<p>Estamos preparando el editor y la creación de documentos personalizados.</p>
-</main></body></html>"""
+    return WEB.joinpath("index.html").read_text(encoding="utf-8")
 
 
 @app.get("/api/health")
@@ -59,5 +49,39 @@ async def supabase_health():
         return JSONResponse(
             {"service": "supabase", "status": _supabase_check["status"]},
             status_code=_supabase_check["code"],
+            headers={"Cache-Control": "no-store"},
+        )
+
+
+_openai_check = {"expires": 0, "code": 503, "status": "not_configured"}
+_openai_lock = asyncio.Lock()
+
+
+@app.get("/api/health/openai")
+async def openai_health():
+    """Validate API access without requesting model generation or exposing keys."""
+    async with _openai_lock:
+        if time.monotonic() >= _openai_check["expires"]:
+            key = os.getenv("OPENAI_API_KEY", "").strip()
+            code, status = 503, "not_configured"
+            if key:
+                try:
+                    async with httpx.AsyncClient(timeout=8) as client:
+                        result = await client.get(
+                            "https://api.openai.com/v1/models",
+                            headers={"Authorization": "Bearer " + key},
+                        )
+                    if result.status_code == 200:
+                        code, status = 200, "connected"
+                    elif result.status_code in (401, 403):
+                        status = "authentication_or_permission_failed"
+                    else:
+                        status = "connection_failed"
+                except httpx.HTTPError:
+                    status = "connection_failed"
+            _openai_check.update(expires=time.monotonic() + 60, code=code, status=status)
+        return JSONResponse(
+            {"service": "openai", "status": _openai_check["status"]},
+            status_code=_openai_check["code"],
             headers={"Cache-Control": "no-store"},
         )

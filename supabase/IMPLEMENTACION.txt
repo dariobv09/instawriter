@@ -1,0 +1,72 @@
+InstaWriter: pasos posteriores a la demo visual
+
+ESTADO ACTUAL
+Demo sin autenticacion. Formularios, fotos y texto permanecen en memoria del
+navegador. No se crean usuarios, no se llama a IA, no se elimina una cuenta.
+El PDF descargable usa Helvetica y lleva una marca de demo. Las fichas nuevas
+estan pendientes; el boton explica esta limitacion.
+
+RUTAS VISUALES
+/#login: formulario unico y acceso sin cuenta
+/#welcome, /#how, /#sheets, /#result: recorrido vertical inicial
+/#home: menu
+/#editor: texto vacio o escrito
+/#format: opciones de documento
+/#download: descarga
+/#settings: politicas y confirmacion de eliminacion
+
+1. AUTH
+Configurar Supabase Auth, correo de confirmacion, recuperacion de contrasena,
+URL de la web y redirecciones. Un formulario visual puede ofrecer ambos flujos,
+pero no se debe convertir un fallo de login en un alta silenciosa. Verificar el
+correo y autenticar la sesion antes de consultar datos. No crear tabla propia
+de contrasenas ni revelar si un correo pertenece a un cliente.
+
+2. TABLAS Y RLS
+profiles: id -> auth.users, display_name, onboarding_step, policy_version,
+policy_accepted_at, created_at.
+handwriting_libraries: id, user_id, name, status, created_at.
+sample_sheets: id, user_id, library_id, sheet_number, storage_path, status,
+review_notes, created_at.
+glyph_samples: id, user_id, library_id, sheet_id, text, variant, vector_path,
+width, height, baseline, quality_status.
+documents: id, user_id, library_id, text, settings_json, status, pdf_path,
+page_count, created_at.
+processing_jobs: id, user_id, job_type, target_id, status, progress, attempts,
+error_code, created_at, completed_at.
+Aplicar RLS por auth.uid() y relaciones que impidan asociar filas de distintos
+usuarios. Solo el servidor actualiza calidad, progreso y estados finales.
+
+3. STORAGE
+Buckets privados para fichas, bibliotecas y documentos. Rutas por user_id.
+Permisos por propietario y enlaces de descarga temporales. Validar formato,
+tamano y cantidad de fotos en servidor, no solo en navegador.
+
+4. PROCESAMIENTO
+Conectar la subida y crear un job. Un worker corrige perspectiva, segmenta y
+vectoriza. OpenAI ayuda a revisar muestras dudosas; no dibuja los glifos.
+Conservar variantes validas y solicitar solo las fichas que deban repetirse.
+Probar con distintos usuarios: el importador actual contiene calibraciones
+especificas de las primeras fotos y aun no es un importador general.
+
+5. GENERACION
+API autenticada recibe texto, library_id y opciones validadas. Motor Python
+aislado por trabajo; descarga biblioteca privada y escribe PDF en Storage.
+Tamano 10-20 pt. Tinta negra o azul (tonos exactos pendientes de confirmar).
+Margenes superiores, inferiores y laterales independientes en caras impares
+y pares. Interlineado configurable; parrafos siempre 2x y ejercicios 3x,
+medidos entre lineas base. No sumar espacios adicionales.
+Definir como se identifican los ejercicios: numeracion explicita o bloques
+estructurados. Validar desbordamientos y mantener todo el texto al paginar.
+
+6. ELIMINACION
+Accion autenticada con confirmacion y reautenticacion. Cancelar trabajos,
+eliminar objetos privados y datos asociados; eliminar usuario de Auth desde
+servidor con permisos administrativos. La clave administrativa nunca llega al
+navegador. Definir tratamiento de copias de seguridad y plazos en politicas.
+
+7. LANZAMIENTO
+Revisar politicas definitivas, probar aislamiento entre dos usuarios, enlaces
+caducados, reintentos, fallos y borrado completo. Anadir cuotas, suscripciones
+y pagos despues del recorrido basico. Configurar variables en Vercel y verificar
+el despliegue concreto, no solo las comprobaciones locales.
