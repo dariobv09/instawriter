@@ -3,6 +3,7 @@
 !/.gitignore
 !/crear_plantilla.py
 !/crear_plantilla_v2.py
+!/crear_plantilla_v3.py
 !/base_letra/
 /base_letra/*
 !/base_letra/*.py

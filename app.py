@@ -3,8 +3,8 @@ import asyncio
 from pathlib import Path
 import time
 import httpx
-from fastapi import FastAPI
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.auth import router as auth_router
@@ -32,6 +32,18 @@ app.include_router(documents_router)
 @app.get("/", response_class=HTMLResponse)
 async def home():
     return WEB.joinpath("index.html").read_text(encoding="utf-8")
+
+
+@app.get("/api/templates/plantilla.pdf")
+async def download_template():
+    pdf_path = WEB / "plantilla-instawriter.pdf"
+    if not pdf_path.exists():
+        raise HTTPException(status_code=404, detail="Plantilla no disponible.")
+    return FileResponse(
+        pdf_path,
+        media_type="application/pdf",
+        filename="plantilla-instawriter.pdf",
+    )
 
 
 @app.get("/api/health")

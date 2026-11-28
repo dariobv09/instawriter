@@ -5,8 +5,8 @@ from fastapi import HTTPException, Request
 MAX_SHEET_BYTES = 15 * 1024 * 1024
 ALLOWED_SHEET_MIME = frozenset({"image/jpeg", "image/png", "image/webp"})
 MIN_SHEET_NUMBER = 1
-MAX_SHEET_NUMBER = 6
-MIN_SHEETS_FOR_PROCESSING = 5
+MAX_SHEET_NUMBER = 7
+MIN_SHEETS_FOR_PROCESSING = 7
 MAX_TEXT_CHARS = 50_000
 
 ACCESS_COOKIE = "iw_access_token"

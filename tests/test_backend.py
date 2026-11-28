@@ -101,13 +101,15 @@ def run_tests():
         pass
     print("PASS: document payload validation", flush=True)
 
-    # 9. Processing V2 glyph box computation
+    # 9. Processing V3 7-page glyph box computation & template PDF
     from backend.processing import _v2_glyph_boxes
     boxes = _v2_glyph_boxes()
-    assert 1 in boxes and 2 in boxes and 3 in boxes and 5 in boxes
-    assert len(boxes[1]) == 33 * 4  # 33 lowercase chars * 4 variants
-    assert len(boxes[5]) == 3 * 7   # P, E, I * 7 variants
-    print("PASS: V2 glyph box layout", flush=True)
+    assert set(boxes.keys()) == {1, 2, 3, 4, 5, 7}
+    assert len(boxes[1]) == 19 * 10  # 19 lowercase chars * 10 variants
+    assert len(boxes[7]) == 6 * 10   # P, E, I, p, e, i * 10 variants
+    pdf_bytes = (ROOT / "web" / "plantilla-instawriter.pdf").read_bytes()
+    assert pdf_bytes.startswith(b"%PDF-1.4") and pdf_bytes.rstrip().endswith(b"%%EOF")
+    print("PASS: V3 7-page glyph box layout & template PDF", flush=True)
 
     # 10. Health endpoint returns not_configured when env cleared
     os.environ.pop("SUPABASE_URL", None)

@@ -3,6 +3,7 @@ import base64
 from datetime import datetime, timezone
 import io
 import json
+from pathlib import Path
 from typing import Any
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
@@ -32,36 +33,32 @@ class ProcessRequest(BaseModel):
     run_in_background: bool = True
 
 
-def _mm_box_to_px_topdown(box_mm: list[float]) -> tuple[int, int, int, int]:
-    """Convert bottom-left A4 mm [x, y, w, h] into top-down pixel box (x1, y1, x2, y2)."""
-    x_mm, y_mm, w_mm, h_mm = box_mm
-    x1 = round(x_mm * MM_TO_CANONICAL)
-    x2 = round((x_mm + w_mm) * MM_TO_CANONICAL)
-    y1 = round((297.0 - (y_mm + h_mm)) * MM_TO_CANONICAL)
-    y2 = round((297.0 - y_mm) * MM_TO_CANONICAL)
-    return x1, y1, x2, y2
+COORDS_PATH = Path(__file__).resolve().parent / "template_v3_coords.json"
+
+
+def _top_mm_box_to_px(box_top_mm: list[float]) -> tuple[int, int, int, int]:
+    """Convert top-left A4 mm [x, y_top, w, h] into top-down pixel box (x1, y1, x2, y2)."""
+    x_mm, y_mm, w_mm, h_mm = box_top_mm
+    return (
+        round(x_mm * MM_TO_CANONICAL),
+        round(y_mm * MM_TO_CANONICAL),
+        round((x_mm + w_mm) * MM_TO_CANONICAL),
+        round((y_mm + h_mm) * MM_TO_CANONICAL),
+    )
 
 
 def _v2_glyph_boxes() -> dict[int, list[tuple[str, int, tuple[int, int, int, int]]]]:
-    pages: dict[int, list[tuple[str, int, tuple[int, int, int, int]]]] = {}
-    for page_num, chars in V2_CHAR_PAGES.items():
-        items = []
-        for idx, ch in enumerate(chars):
-            col, row = idx % 2, idx // 2
-            x, top = 15 + col * 92, 233 - row * 10
-            for variant in range(4):
-                left, bottom = x + 12 + variant * 17, top - 9
-                # Inset slightly inside box borders so grid strokes stay outside.
-                items.append((ch, variant + 1, _mm_box_to_px_topdown([left + 0.8, bottom + 0.8, 14.4, 7.4])))
-        pages[page_num] = items
-    p5_items: list[tuple[str, int, tuple[int, int, int, int]]] = []
-    for row, ch in enumerate(["P", "E", "I"]):
-        baseline = 220 - row * 21
-        for v in range(7):
-            left = 32 + v * 23
-            p5_items.append((ch, v + 5, _mm_box_to_px_topdown([left + 0.5, baseline - 4.5, 18.0, 16.0])))
-    pages[5] = p5_items
-    return pages
+    if COORDS_PATH.exists():
+        data = json.loads(COORDS_PATH.read_text(encoding="utf-8"))
+        pages: dict[int, list[tuple[str, int, tuple[int, int, int, int]]]] = {}
+        for item in data.get("samples", []):
+            if item.get("type") != "caracter":
+                continue
+            pages.setdefault(int(item["page"]), []).append(
+                (item["text"], int(item["variant"]), _top_mm_box_to_px(item["box_top_mm"]))
+            )
+        return pages
+    return {}
 
 
 def _solve_homography(src_pts: list[tuple[float, float]], dst_pts: list[tuple[float, float]]):
