@@ -1,10 +1,9 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const onboard = ['welcome', 'how', 'sheets', 'result'];
-let side = 'odd', files = [], pdfUrl = null;
+let side = 'odd', files = [];
 let authMode = 'login';
 const state = {
-  demo: false,
   user: null,
   profile: null,
   library: null,
@@ -47,24 +46,15 @@ async function api(path, opts = {}) {
   return data;
 }
 
-function updateModeUI() {
-  const loggedIn = Boolean(state.user && !state.demo);
-  $('mode-badge').textContent = loggedIn ? state.user.email : 'DEMO VISUAL';
-  $('logout-btn').hidden = !loggedIn;
-  $('delete-password-wrap').hidden = !loggedIn;
-  $('settings-mode-note').textContent = loggedIn
-    ? 'Sesión activa con tu cuenta personal.'
-    : 'Modo demo: no hay una cuenta ni datos guardados en el servidor.';
-  $('delete-note').textContent = loggedIn
-    ? 'Esta acción es irreversible y eliminará tu cuenta, tus fichas y tus documentos.'
-    : 'En modo demo solo se vaciará el contenido de prueba de esta pestaña.';
+function updateUserUI() {
+  const loggedIn = Boolean(state.user);
+  $('mode-badge').hidden = !loggedIn;
+  $('mode-badge').textContent = loggedIn ? state.user.email : '';
   if ($('sheets-status')) {
     if (loggedIn && state.library?.status === 'ready') {
       $('sheets-status').textContent = 'Tu biblioteca ya está lista. Puedes repetir fichas si quieres actualizarla.';
-    } else if (loggedIn) {
-      $('sheets-status').textContent = 'Sube tus 7 fotos para procesar y guardar tu biblioteca personal.';
     } else {
-      $('sheets-status').textContent = 'Demo: las imágenes permanecen en tu navegador y no se analizan.';
+      $('sheets-status').textContent = 'Sube tus 7 fotos para procesar y guardar tu biblioteca personal.';
     }
   }
 }
@@ -75,11 +65,18 @@ function go(route) {
 }
 
 function routeView() {
-  const route = location.hash.slice(1) || 'login';
+  let route = location.hash.slice(1) || 'login';
+  if (!state.user && route !== 'login') {
+    route = 'login';
+    if (location.hash !== '#login') {
+      location.hash = 'login';
+      return;
+    }
+  }
   document.body.classList.toggle('login-page', route === 'login');
   const screen = onboard.includes(route) ? 'onboarding' : route;
   if (!$(screen)?.classList.contains('screen')) {
-    go('login');
+    go(state.user ? 'home' : 'login');
     return;
   }
   document.querySelectorAll('dialog[open]').forEach(d => d.close());
@@ -104,16 +101,9 @@ function routeView() {
   }
   if (route === 'editor') requestAnimationFrame(resizeEditor);
   if (route === 'format') updatePreview();
-  if (route === 'download') {
-    if (!state.demo && state.lastDoc) {
-      $('pdf-filename').textContent = `instawriter-${state.lastDoc.id.slice(0, 8)}.pdf`;
-      $('pdf-detail').textContent = `${state.lastDoc.page_count} página(s) · Tu letra real`;
-      $('download-note').textContent = 'PDF vectorial generado con tu biblioteca personal.';
-    } else {
-      $('pdf-filename').textContent = 'instawriter-demo.pdf';
-      $('pdf-detail').textContent = 'PDF de prueba · ' + wordCount() + ' palabras';
-      $('download-note').textContent = 'PDF de prueba con texto y tipografía estándar.';
-    }
+  if (route === 'download' && state.lastDoc) {
+    $('pdf-filename').textContent = `instawriter-${state.lastDoc.id.slice(0, 8)}.pdf`;
+    $('pdf-detail').textContent = `${state.lastDoc.page_count} página(s) · Tu letra real`;
   }
 }
 
@@ -122,14 +112,6 @@ document.querySelectorAll('[data-go]').forEach(b => (b.onclick = () => go(b.data
 document.querySelectorAll('[data-scroll]').forEach(b => (b.onclick = () => $(b.dataset.scroll).scrollIntoView({ behavior: 'smooth' })));
 document.querySelectorAll('[data-close]').forEach(b => (b.onclick = () => b.closest('dialog').close()));
 document.querySelectorAll('[data-policy]').forEach(b => (b.onclick = () => $('policy-dialog').showModal()));
-$('tour-open').onclick = () => $('tour-dialog').showModal();
-document.querySelectorAll('.tour-grid a').forEach(
-  a =>
-    (a.onclick = () => {
-      $('tour-dialog').close();
-      if (location.hash === a.hash) routeView();
-    })
-);
 
 // --- Auth ---
 document.querySelectorAll('[data-auth-mode]').forEach(btn => {
@@ -149,7 +131,7 @@ async function loadLibraries() {
   const data = await api('/api/libraries');
   const libs = data.libraries || [];
   state.library = libs.find(l => l.status === 'ready') || libs[0] || null;
-  updateModeUI();
+  updateUserUI();
 }
 
 $('login-form').onsubmit = async e => {
@@ -166,7 +148,6 @@ $('login-form').onsubmit = async e => {
       $('auth-status').textContent = data.message || 'Revisa tu correo para confirmar tu cuenta.';
       return;
     }
-    state.demo = false;
     state.user = data.user;
     state.profile = data.profile;
     await loadLibraries();
@@ -194,36 +175,25 @@ $('forgot-password').onclick = async () => {
   }
 };
 
-$('enter-demo').onclick = () => {
-  state.demo = true;
-  state.user = null;
-  state.profile = null;
-  state.library = null;
-  updateModeUI();
-};
-
 $('welcome-next').onclick = async () => {
   if (!$('consent').checked) {
-    $('consent-error').textContent =
-      'Marca la casilla para continuar por este recorrido, o usa el explorador de pantallas.';
+    $('consent-error').textContent = 'Marca la casilla para aceptar y continuar.';
     return;
   }
   $('consent-error').textContent = '';
-  if (state.user && !state.demo) {
-    $('welcome-next').disabled = true;
-    try {
-      const res = await api('/api/auth/consent', {
-        method: 'PUT',
-        body: { policy_version: 'borrador-2026-11' },
-      });
-      state.profile = res.profile;
-    } catch (err) {
-      $('consent-error').textContent = err.message;
-      $('welcome-next').disabled = false;
-      return;
-    }
+  $('welcome-next').disabled = true;
+  try {
+    const res = await api('/api/auth/consent', {
+      method: 'PUT',
+      body: { policy_version: 'borrador-2026-11' },
+    });
+    state.profile = res.profile;
+  } catch (err) {
+    $('consent-error').textContent = err.message;
     $('welcome-next').disabled = false;
+    return;
   }
+  $('welcome-next').disabled = false;
   $('how').scrollIntoView({ behavior: 'smooth' });
 };
 
@@ -243,10 +213,11 @@ function result(issue, message) {
   $('result-mark').textContent = issue ? '!' : '✓';
   $('result-title').textContent = issue ? 'Vamos a revisar tus fichas.' : 'Tu letra, lista para empezar.';
   $('result-message').textContent = message;
-  $('show-issue').textContent = issue ? 'Volver a las fichas' : 'Ver ejemplo con problemas';
-  $('show-issue').dataset.issue = issue ? 'true' : 'false';
+  $('retry-sheets').hidden = !issue;
   go('result');
 }
+
+$('retry-sheets').onclick = () => go('sheets');
 
 $('send-sheets').onclick = async () => {
   const bad = files.some(
@@ -257,14 +228,7 @@ $('send-sheets').onclick = async () => {
       true,
       bad
         ? 'Hay un archivo incompatible o de más de 15 MB. Selecciona siete imágenes JPG, PNG o WebP.'
-        : 'Has seleccionado ' + files.length + ' fotos. Para este recorrido necesitamos siete, una por página.'
-    );
-    return;
-  }
-  if (state.demo || !state.user) {
-    result(
-      false,
-      'Has seleccionado siete imágenes válidas por formato y tamaño. Este éxito es simulado: no hemos comprobado su nitidez ni creado una biblioteca.'
+        : 'Has seleccionado ' + files.length + ' fotos. Necesitamos siete, una por página.'
     );
     return;
   }
@@ -296,7 +260,7 @@ $('send-sheets').onclick = async () => {
     }
     const detail = await api(`/api/libraries/${libId}`);
     state.library = detail.library;
-    updateModeUI();
+    updateUserUI();
     if (detail.library.status === 'ready') {
       result(false, `Biblioteca lista con ${detail.sample_summary.accepted} muestras aceptadas.`);
     } else {
@@ -312,17 +276,6 @@ $('send-sheets').onclick = async () => {
   } finally {
     btn.disabled = false;
   }
-};
-
-$('show-issue').onclick = () => {
-  if ($('show-issue').dataset.issue === 'true') {
-    go('sheets');
-    return;
-  }
-  result(
-    true,
-    'Ejemplo simulado: las fichas 2 y 5 están desenfocadas. Repite solo esas fotos; se conservarían las muestras aprovechables.'
-  );
 };
 
 // --- Editor y formato ---
@@ -401,10 +354,6 @@ $('format-form').onsubmit = async e => {
   if (!$('text').value.trim()) $('example').click();
   $('format-error').textContent = '';
 
-  if (state.demo || !state.user) {
-    go('download');
-    return;
-  }
   if (!state.library || state.library.status !== 'ready') {
     $('format-error').textContent = 'Primero debes subir y procesar tus 7 fichas para generar un PDF con tu letra.';
     return;
@@ -441,6 +390,15 @@ window.addEventListener('resize', () => {
   if (!$('format').hidden) updatePreview();
 });
 
+$('download-pdf').onclick = () => {
+  if (!state.lastDoc?.id) {
+    toast('Genera primero un documento desde tu texto.');
+    return;
+  }
+  window.open(`/api/documents/${state.lastDoc.id}/download?direct=1`, '_blank', 'noopener');
+  toast('Descargando PDF con tu letra…');
+};
+
 // --- Ajustes, cierre de sesión y borrado ---
 $('logout-btn').onclick = async () => {
   try {
@@ -450,32 +408,29 @@ $('logout-btn').onclick = async () => {
   state.profile = null;
   state.library = null;
   state.lastDoc = null;
-  state.demo = false;
-  updateModeUI();
+  updateUserUI();
   go('login');
   toast('Sesión cerrada.');
 };
 
 $('delete-data').onclick = () => $('delete-dialog').showModal();
 $('confirm-delete').onclick = async () => {
-  if (state.user && !state.demo) {
-    const password = $('delete-password').value;
-    if (!password || password.length < 8) {
-      toast('Introduce tu contraseña para confirmar la eliminación.');
-      return;
-    }
-    try {
-      await api('/api/auth/account', { method: 'DELETE', body: { password } });
-      state.user = null;
-      state.profile = null;
-      state.library = null;
-      state.lastDoc = null;
-      $('delete-password').value = '';
-    } catch (err) {
-      toast(err.message);
-      return;
-    }
+  const password = $('delete-password').value;
+  if (!password || password.length < 8) {
+    toast('Introduce tu contraseña para confirmar la eliminación.');
+    return;
   }
+  try {
+    await api('/api/auth/account', { method: 'DELETE', body: { password } });
+  } catch (err) {
+    toast(err.message);
+    return;
+  }
+  state.user = null;
+  state.profile = null;
+  state.library = null;
+  state.lastDoc = null;
+  $('delete-password').value = '';
   files = [];
   $('photos').value = '';
   $('file-list').replaceChildren();
@@ -488,136 +443,29 @@ $('confirm-delete').onclick = async () => {
   margins.odd = { top: 22, bottom: 10, left: 25, right: 10 };
   margins.even = { top: 22, bottom: 10, left: 10, right: 25 };
   setMarginSide('odd');
-  if (pdfUrl) {
-    URL.revokeObjectURL(pdfUrl);
-    pdfUrl = null;
-  }
   $('delete-dialog').close();
-  updateModeUI();
+  updateUserUI();
   go('login');
-  toast(state.demo ? 'Contenido de la demo eliminado.' : 'Cuenta y datos eliminados.');
-};
-
-// Self-contained text PDF for the visual demo, not the handwriting renderer.
-function demoPDF() {
-  const pt = Number($('size').value),
-    step = Number(document.querySelector('[name=spacing]:checked').value) * 72 / 25.4,
-    mm = 72 / 25.4,
-    blue = document.querySelector('[name=ink]:checked').value === 'blue';
-  const clean = s => s.replace(/[^\x20-\xFF\n]/g, '?');
-  const escape = s => clean(s).replace(/([\\()])/g, '\\$1');
-  let pages = [],
-    lines = [],
-    page = 0,
-    y = 0,
-    m;
-  function start() {
-    m = margins[page % 2 ? 'even' : 'odd'];
-    y = 842 - m.top * mm - pt;
-    lines = ['0.4 g BT /F1 8 Tf 1 0 0 1 30 18 Tm (DEMO - Tipografia estandar, no escritura personal) Tj ET'];
-  }
-  function finish() {
-    pages.push(lines.join('\n'));
-    page++;
-    start();
-  }
-  function put(line) {
-    if (y < m.bottom * mm + pt) finish();
-    lines.push(
-      `${blue ? '0.08 0.24 0.57' : '0.1 0.1 0.1'} rg BT /F1 ${pt} Tf 1 0 0 1 ${(m.left * mm).toFixed(2)} ${y.toFixed(2)} Tm (${escape(line)}) Tj ET`
-    );
-    y -= step;
-  }
-  start();
-  let previousNumber = false;
-  const blocks = ($('text').value.trim() || 'Documento de prueba de InstaWriter.').split(/\n\s*\n/);
-  blocks.forEach((block, index) => {
-    const isNumber = /^\d+[.)]?$/.test(block.trim());
-    if (index) y -= isNumber ? 2 * step : previousNumber ? 0 : step;
-    for (const raw of block.split('\n')) {
-      let row = '';
-      for (const word of raw.split(/\s+/)) {
-        const capacity = Math.floor((595 - (m.left + m.right) * mm) / (pt * 0.56));
-        if (row && row.length + word.length + 1 > capacity) {
-          put(row);
-          row = '';
-        }
-        if (word.length > capacity) {
-          if (row) {
-            put(row);
-            row = '';
-          }
-          for (let i = 0; i < word.length; i += capacity) put(word.slice(i, i + capacity));
-        } else row += (row ? ' ' : '') + word;
-      }
-      if (row) put(row);
-    }
-    previousNumber = isNumber;
-  });
-  pages.push(lines.join('\n'));
-  const objects = [
-    '<< /Type /Catalog /Pages 2 0 R >>',
-    '',
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
-  ];
-  const kids = [];
-  pages.forEach(content => {
-    const n = objects.length + 1;
-    kids.push(n + ' 0 R');
-    objects.push(
-      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents ${n + 1} 0 R >>`
-    );
-    objects.push(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
-  });
-  objects[1] = `<< /Type /Pages /Count ${pages.length} /Kids [${kids.join(' ')}] >>`;
-  let pdf = '%PDF-1.4\n',
-    offsets = [0];
-  objects.forEach((o, i) => {
-    offsets.push(pdf.length);
-    pdf += `${i + 1} 0 obj\n${o}\nendobj\n`;
-  });
-  const xref = pdf.length;
-  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  offsets.slice(1).forEach(o => (pdf += String(o).padStart(10, '0') + ' 00000 n \n'));
-  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
-  return { blob: new Blob([Uint8Array.from(pdf, c => c.charCodeAt(0) & 255)], { type: 'application/pdf' }), pages: pages.length };
-}
-
-$('download-pdf').onclick = () => {
-  if (!state.demo && state.lastDoc?.id) {
-    window.open(`/api/documents/${state.lastDoc.id}/download?direct=1`, '_blank', 'noopener');
-    toast('Descargando PDF con tu letra…');
-    return;
-  }
-  const res = demoPDF();
-  if (pdfUrl) URL.revokeObjectURL(pdfUrl);
-  pdfUrl = URL.createObjectURL(res.blob);
-  const a = document.createElement('a');
-  a.href = pdfUrl;
-  a.download = 'instawriter-demo.pdf';
-  a.click();
-  $('pdf-detail').textContent = res.pages + ' página(s) · PDF de prueba';
-  toast('PDF de demostración descargado');
+  toast('Cuenta y datos eliminados.');
 };
 
 async function init() {
-  routeView();
   try {
     const data = await api('/api/auth/me');
     if (data?.authenticated) {
       state.user = data.user;
       state.profile = data.profile;
-      state.demo = false;
       if (state.profile?.policy_accepted_at) $('consent').checked = true;
       await loadLibraries();
       if (!location.hash || location.hash === '#login') {
-        go(state.library?.status === 'ready' ? 'home' : 'welcome');
+        location.hash = state.library?.status === 'ready' ? 'home' : 'welcome';
       }
     }
   } catch (_) {
     state.user = null;
   }
-  updateModeUI();
+  updateUserUI();
+  routeView();
 }
 
 init();
