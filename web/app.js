@@ -46,12 +46,21 @@ async function api(path, opts = {}) {
   return data;
 }
 
+function hasReadyLibrary() {
+  return Boolean(state.library && state.library.status === 'ready');
+}
+
 function updateUserUI() {
   const loggedIn = Boolean(state.user);
+  const ready = hasReadyLibrary();
   $('mode-badge').hidden = !loggedIn;
   $('mode-badge').textContent = loggedIn ? state.user.email : '';
+  if ($('home-editor-btn')) {
+    $('home-editor-btn').disabled = !ready;
+    $('home-lock-note').hidden = ready;
+  }
   if ($('sheets-status')) {
-    if (loggedIn && state.library?.status === 'ready') {
+    if (ready) {
       $('sheets-status').textContent = 'Tu biblioteca ya está lista. Puedes repetir fichas si quieres actualizarla.';
     } else {
       $('sheets-status').textContent = 'Sube tus 7 fotos para procesar y guardar tu biblioteca personal.';
@@ -72,6 +81,14 @@ function routeView() {
       location.hash = 'login';
       return;
     }
+  }
+  if (state.user && ['editor', 'format', 'download'].includes(route) && !hasReadyLibrary()) {
+    toast('Primero debes enviar y procesar tus 7 fichas.');
+    if (location.hash !== '#sheets') {
+      location.hash = 'sheets';
+      return;
+    }
+    route = 'sheets';
   }
   document.body.classList.toggle('login-page', route === 'login');
   const screen = onboard.includes(route) ? 'onboarding' : route;
@@ -213,6 +230,7 @@ function result(issue, message) {
   $('result-mark').textContent = issue ? '!' : '✓';
   $('result-title').textContent = issue ? 'Vamos a revisar tus fichas.' : 'Tu letra, lista para empezar.';
   $('result-message').textContent = message;
+  $('go-home-btn').hidden = issue || !hasReadyLibrary();
   $('retry-sheets').hidden = !issue;
   go('result');
 }
