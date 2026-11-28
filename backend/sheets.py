@@ -1,0 +1,130 @@
+"""Validated sample sheet uploads and signed private previews."""
+import io
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+
+from backend import supabase_client as sb
+from backend.auth import AuthenticatedUser, get_current_user
+from backend.config import MAX_SHEET_BYTES, MAX_SHEET_NUMBER, MIN_SHEET_NUMBER
+from backend.libraries import require_owned_library
+
+router = APIRouter(prefix="/api/libraries", tags=["sheets"])
+
+IMAGE_SIGNATURES: tuple[tuple[str, str, bytes], ...] = (
+    ("image/jpeg", "jpg", b"\xff\xd8\xff"),
+    ("image/png", "png", b"\x89PNG\r\n\x1a\n"),
+)
+
+
+def sniff_image_type(data: bytes) -> tuple[str, str]:
+    for mime, ext, sig in IMAGE_SIGNATURES:
+        if data.startswith(sig):
+            return mime, ext
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp", "webp"
+    raise HTTPException(
+        status_code=415,
+        detail="Formato de imagen no compatible. Usa JPG, PNG o WebP.",
+    )
+
+
+def validate_image_dimensions(data: bytes) -> tuple[int, int] | None:
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            im.verify()
+        with Image.open(io.BytesIO(data)) as im:
+            width, height = im.size
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="La imagen está dañada o no se puede leer.") from exc
+    if width < 300 or height < 300:
+        raise HTTPException(
+            status_code=400,
+            detail="La resolución de la foto es demasiado baja. Haz una foto más nítida de la hoja completa.",
+        )
+    return width, height
+
+
+@router.post("/{library_id}/sheets", status_code=201)
+async def upload_sheet(
+    library_id: str,
+    sheet_number: int = Form(..., ge=MIN_SHEET_NUMBER, le=MAX_SHEET_NUMBER),
+    file: UploadFile = File(...),
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    lib = await require_owned_library(library_id, user)
+    active_jobs = await sb.rest_request(
+        "GET",
+        "processing_jobs",
+        user_token=user.access_token,
+        params={
+            "select": "id,status",
+            "library_id": f"eq.{lib['id']}",
+            "status": "in.(queued,processing)",
+            "limit": "1",
+        },
+    )
+    if active_jobs:
+        raise HTTPException(
+            status_code=409,
+            detail="Hay un procesamiento en curso para esta biblioteca. Espera a que termine antes de sustituir fichas.",
+        )
+
+    raw = await file.read(MAX_SHEET_BYTES + 1)
+    if not raw:
+        raise HTTPException(status_code=400, detail="El archivo está vacío.")
+    if len(raw) > MAX_SHEET_BYTES:
+        raise HTTPException(status_code=413, detail="Cada ficha debe pesar como máximo 15 MB.")
+
+    mime, ext = sniff_image_type(raw)
+    dims = validate_image_dimensions(raw)
+    storage_path = f"{user.id}/{lib['id']}/sheet-{sheet_number}.{ext}"
+
+    await sb.storage_upload("samples", storage_path, raw, mime, upsert=True)
+    rows = await sb.rest_request(
+        "POST",
+        "sample_sheets",
+        use_service_role=True,
+        params={"on_conflict": "library_id,sheet_number"},
+        json_body={
+            "user_id": user.id,
+            "library_id": lib["id"],
+            "sheet_number": sheet_number,
+            "storage_path": storage_path,
+            "status": "uploaded",
+            "review_notes": None,
+        },
+        prefer="return=representation,resolution=merge-duplicates",
+    )
+    return {
+        "sheet": rows[0] if rows else None,
+        "dimensions": {"width": dims[0], "height": dims[1]} if dims else None,
+    }
+
+
+@router.get("/{library_id}/sheets/{sheet_number}/preview-url")
+async def get_sheet_preview_url(
+    library_id: str,
+    sheet_number: int,
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    if not (MIN_SHEET_NUMBER <= sheet_number <= MAX_SHEET_NUMBER):
+        raise HTTPException(status_code=400, detail="Número de ficha no válido.")
+    lib = await require_owned_library(library_id, user)
+    sheets = await sb.rest_request(
+        "GET",
+        "sample_sheets",
+        user_token=user.access_token,
+        params={
+            "select": "id,storage_path",
+            "library_id": f"eq.{lib['id']}",
+            "sheet_number": f"eq.{sheet_number}",
+            "limit": "1",
+        },
+    )
+    if not sheets:
+        raise HTTPException(status_code=404, detail="Ficha no encontrada.")
+    signed_url = await sb.storage_create_signed_url("samples", sheets[0]["storage_path"], expires_in=300)
+    return {"url": signed_url, "expires_in": 300}

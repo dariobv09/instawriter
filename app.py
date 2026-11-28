@@ -1,16 +1,32 @@
 """Public web entrypoint; private handwriting data is not served here."""
-import os
-import time
 import asyncio
 from pathlib import Path
+import time
 import httpx
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from backend.auth import router as auth_router
+from backend.config import (
+    get_openai_api_key,
+    get_supabase_publishable_key,
+    get_supabase_url,
+)
+from backend.documents import router as documents_router
+from backend.libraries import router as libraries_router
+from backend.processing import router as processing_router
+from backend.sheets import router as sheets_router
+
 app = FastAPI(title="InstaWriter", docs_url=None, redoc_url=None, openapi_url=None)
 WEB = Path(__file__).resolve().parent / "web"
 app.mount("/assets", StaticFiles(directory=WEB), name="assets")
+
+app.include_router(auth_router)
+app.include_router(libraries_router)
+app.include_router(sheets_router)
+app.include_router(processing_router)
+app.include_router(documents_router)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -23,7 +39,7 @@ async def health():
     return {"status": "ok", "service": "instawriter"}
 
 
-_supabase_check = {"expires": 0, "code": 503, "status": "not_configured"}
+_supabase_check = {"expires": 0.0, "code": 503, "status": "not_configured"}
 _supabase_lock = asyncio.Lock()
 
 
@@ -32,13 +48,15 @@ async def supabase_health():
     """Check connectivity only; this does not validate database permissions."""
     async with _supabase_lock:
         if time.monotonic() >= _supabase_check["expires"]:
-            url = os.getenv("SUPABASE_URL", "").rstrip("/")
-            key = os.getenv("SUPABASE_PUBLISHABLE_KEY", "")
+            url = get_supabase_url()
+            key = get_supabase_publishable_key()
             code, status = 503, "not_configured"
             if url.startswith("https://") and key:
                 try:
                     async with httpx.AsyncClient(timeout=8) as client:
-                        result = await client.get(url + "/auth/v1/settings", headers={"apikey": key})
+                        result = await client.get(
+                            url + "/auth/v1/settings", headers={"apikey": key}
+                        )
                     if result.status_code == 200:
                         code, status = 200, "connected"
                     else:
@@ -53,7 +71,7 @@ async def supabase_health():
         )
 
 
-_openai_check = {"expires": 0, "code": 503, "status": "not_configured"}
+_openai_check = {"expires": 0.0, "code": 503, "status": "not_configured"}
 _openai_lock = asyncio.Lock()
 
 
@@ -62,7 +80,7 @@ async def openai_health():
     """Validate API access without requesting model generation or exposing keys."""
     async with _openai_lock:
         if time.monotonic() >= _openai_check["expires"]:
-            key = os.getenv("OPENAI_API_KEY", "").strip()
+            key = get_openai_api_key()
             code, status = 503, "not_configured"
             if key:
                 try:

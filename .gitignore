@@ -13,6 +13,8 @@
 !/web/
 !/supabase/
 !/api/
+!/backend/
+!/tests/
 !/.env.example
 !/README.md
 !/app.py

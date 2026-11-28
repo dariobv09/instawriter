@@ -1,0 +1,610 @@
+"""Sample-sheet processing pipeline: alignment, segmentation, vectorization, and OpenAI review."""
+import base64
+from datetime import datetime, timezone
+import io
+import json
+from typing import Any
+import httpx
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from pydantic import BaseModel
+
+from backend import supabase_client as sb
+from backend.auth import AuthenticatedUser, get_current_user
+from backend.config import MIN_SHEETS_FOR_PROCESSING, get_openai_api_key
+from backend.libraries import require_owned_library, validate_uuid
+
+router = APIRouter(prefix="/api", tags=["processing"])
+
+# Canonical LETRA-V2 layout (in A4 mm from bottom-left, matching crear_plantilla_v2.py).
+CANONICAL_W_PX = 1654  # ~200 DPI over 210 mm
+CANONICAL_H_PX = 2339  # ~200 DPI over 297 mm
+MM_TO_CANONICAL = CANONICAL_W_PX / 210.0
+CROSS_MM = ((10.0, 10.0), (200.0, 10.0), (10.0, 287.0), (200.0, 287.0))
+
+V2_CHAR_PAGES: dict[int, list[str]] = {
+    1: list("abcdefghijklmnñopqrstuvwxyzáéíóúü"),
+    2: list("ABCDEFGHIJKLMNÑOPQRSTUVWXYZÁÉÍÓÚÜ"),
+    3: list("0123456789.,;:¿?¡!()[]+-=/%") + ["«", "»", '"', "'", "@", "#", "&", "*", "_"],
+}
+
+
+class ProcessRequest(BaseModel):
+    run_in_background: bool = True
+
+
+def _mm_box_to_px_topdown(box_mm: list[float]) -> tuple[int, int, int, int]:
+    """Convert bottom-left A4 mm [x, y, w, h] into top-down pixel box (x1, y1, x2, y2)."""
+    x_mm, y_mm, w_mm, h_mm = box_mm
+    x1 = round(x_mm * MM_TO_CANONICAL)
+    x2 = round((x_mm + w_mm) * MM_TO_CANONICAL)
+    y1 = round((297.0 - (y_mm + h_mm)) * MM_TO_CANONICAL)
+    y2 = round((297.0 - y_mm) * MM_TO_CANONICAL)
+    return x1, y1, x2, y2
+
+
+def _v2_glyph_boxes() -> dict[int, list[tuple[str, int, tuple[int, int, int, int]]]]:
+    pages: dict[int, list[tuple[str, int, tuple[int, int, int, int]]]] = {}
+    for page_num, chars in V2_CHAR_PAGES.items():
+        items = []
+        for idx, ch in enumerate(chars):
+            col, row = idx % 2, idx // 2
+            x, top = 15 + col * 92, 233 - row * 10
+            for variant in range(4):
+                left, bottom = x + 12 + variant * 17, top - 9
+                # Inset slightly inside box borders so grid strokes stay outside.
+                items.append((ch, variant + 1, _mm_box_to_px_topdown([left + 0.8, bottom + 0.8, 14.4, 7.4])))
+        pages[page_num] = items
+    p5_items: list[tuple[str, int, tuple[int, int, int, int]]] = []
+    for row, ch in enumerate(["P", "E", "I"]):
+        baseline = 220 - row * 21
+        for v in range(7):
+            left = 32 + v * 23
+            p5_items.append((ch, v + 5, _mm_box_to_px_topdown([left + 0.5, baseline - 4.5, 18.0, 16.0])))
+    pages[5] = p5_items
+    return pages
+
+
+def _solve_homography(src_pts: list[tuple[float, float]], dst_pts: list[tuple[float, float]]):
+    import numpy as np
+
+    matrix = []
+    rhs = []
+    for (x, y), (u, v) in zip(src_pts, dst_pts):
+        matrix.append([x, y, 1, 0, 0, 0, -u * x, -u * y])
+        rhs.append(u)
+        matrix.append([0, 0, 0, x, y, 1, -v * x, -v * y])
+        rhs.append(v)
+    coeffs = np.linalg.solve(np.array(matrix, dtype=float), np.array(rhs, dtype=float))
+    return tuple(float(c) for c in coeffs)
+
+
+def _find_corner_crosses(gray_arr) -> list[tuple[float, float]] | None:
+    """Locate the four printed registration crosses near the sheet corners."""
+    import numpy as np
+
+    h, w = gray_arr.shape
+    bg = float(np.percentile(gray_arr, 75))
+    dark = (bg - gray_arr) > max(40.0, bg * 0.28)
+    quadrants = [
+        (0, int(w * 0.25), int(h * 0.75), h),        # bottom-left (10, 10) mm
+        (int(w * 0.75), w, int(h * 0.75), h),        # bottom-right (200, 10) mm
+        (0, int(w * 0.25), 0, int(h * 0.25)),        # top-left (10, 287) mm
+        (int(w * 0.75), w, 0, int(h * 0.25)),        # top-right (200, 287) mm
+    ]
+    centers: list[tuple[float, float]] = []
+    for x1, x2, y1, y2 in quadrants:
+        patch = dark[y1:y2, x1:x2]
+        ys, xs = np.where(patch)
+        if len(xs) < 12:
+            return None
+        # Focus around the densest cross-shaped cluster near the outer corner.
+        cx = float(np.median(xs) + x1)
+        cy = float(np.median(ys) + y1)
+        centers.append((cx, cy))
+    return centers
+
+
+def _focus_score(gray_arr) -> float:
+    import numpy as np
+
+    g = gray_arr.astype(float)
+    lap = g[:-2, 1:-1] + g[2:, 1:-1] + g[1:-1, :-2] + g[1:-1, 2:] - 4.0 * g[1:-1, 1:-1]
+    return float(np.var(lap))
+
+
+def _normalize_sheet(raw_bytes: bytes):
+    import numpy as np
+    from PIL import Image, ImageOps
+
+    with Image.open(io.BytesIO(raw_bytes)) as opened:
+        im = ImageOps.exif_transpose(opened).convert("RGB")
+    gray = np.array(im.convert("L"))
+    sharpness = _focus_score(gray)
+    if sharpness < 18.0:
+        return None, sharpness, "La foto parece desenfocada o con poca nitidez. Repítela con buena luz."
+
+    corners = _find_corner_crosses(gray)
+    if corners is None:
+        return None, sharpness, "No se detectaron las cuatro marcas de esquina de la plantilla."
+
+    dst_pts = [
+        (x_mm * MM_TO_CANONICAL, (297.0 - y_mm) * MM_TO_CANONICAL)
+        for x_mm, y_mm in CROSS_MM
+    ]
+    # PIL perspective transform maps output (dst) -> input (src).
+    coeffs = _solve_homography(dst_pts, corners)
+    warped = im.transform(
+        (CANONICAL_W_PX, CANONICAL_H_PX),
+        Image.Transform.PERSPECTIVE,
+        coeffs,
+        resample=Image.Resampling.BICUBIC,
+    )
+    return warped, sharpness, None
+
+
+def _components(mask):
+    import numpy as np
+
+    visited = np.zeros(mask.shape, dtype=bool)
+    out = []
+    for y, x in zip(*np.where(mask)):
+        if visited[y, x]:
+            continue
+        q = [(int(y), int(x))]
+        visited[y, x] = True
+        pts = []
+        while q:
+            yy, xx = q.pop()
+            pts.append((yy, xx))
+            for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)):
+                ny, nx = yy + dy, xx + dx
+                if 0 <= ny < mask.shape[0] and 0 <= nx < mask.shape[1] and mask[ny, nx] and not visited[ny, nx]:
+                    visited[ny, nx] = True
+                    q.append((ny, nx))
+        out.append(pts)
+    return sorted(out, key=len, reverse=True)
+
+
+def _simplify_contour(pts: list[tuple[int, int]], eps: float = 1.3):
+    import numpy as np
+
+    if len(pts) < 3:
+        return pts
+    a = np.asarray(pts[0])
+    b = np.asarray(pts[-1])
+    v = b - a
+    arr = np.asarray(pts)
+    norm = np.linalg.norm(v)
+    dist = (
+        np.linalg.norm(arr - a, axis=1)
+        if norm == 0
+        else np.abs(v[0] * (a[1] - arr[:, 1]) - (a[0] - arr[:, 0]) * v[1]) / norm
+    )
+    idx = int(np.argmax(dist))
+    if dist[idx] <= eps:
+        return [pts[0], pts[-1]]
+    return _simplify_contour(pts[: idx + 1], eps)[:-1] + _simplify_contour(pts[idx:], eps)
+
+
+def _extract_contours(mask) -> list[list[list[float]]]:
+    import numpy as np
+
+    b = np.pad(mask, 1)
+    edges: dict[tuple[int, int], list[tuple[int, int]]] = {}
+    for y, x in zip(*np.where(b)):
+        if not b[y - 1, x]:
+            edges.setdefault((x, y), []).append((x + 1, y))
+        if not b[y, x + 1]:
+            edges.setdefault((x + 1, y), []).append((x + 1, y + 1))
+        if not b[y + 1, x]:
+            edges.setdefault((x + 1, y + 1), []).append((x, y + 1))
+        if not b[y, x - 1]:
+            edges.setdefault((x, y + 1), []).append((x, y))
+    paths: list[list[list[float]]] = []
+    while edges:
+        start = next(iter(edges))
+        p = start
+        points: list[tuple[int, int]] = []
+        direction = None
+        while p in edges:
+            points.append((p[0] - 1, p[1] - 1))
+            options = edges[p]
+            if direction is None:
+                q = options[0]
+            else:
+                dx, dy = direction
+                priority = [(-dy, dx), (dx, dy), (dy, -dx), (-dx, -dy)]
+                q = min(options, key=lambda z: priority.index((z[0] - p[0], z[1] - p[1])))
+            options.remove(q)
+            if not options:
+                del edges[p]
+            direction = (q[0] - p[0], q[1] - p[1])
+            p = q
+            if p == start:
+                break
+        if p != start or len(points) < 8:
+            continue
+        k = len(points) // 2
+        simple = _simplify_contour(points[: k + 1])[:-1] + _simplify_contour(points[k:] + [points[0]])[:-1]
+        if len(simple) >= 3:
+            paths.append([[round(x / 8.0, 3), round(y / 8.0, 3)] for x, y in simple])
+    return paths
+
+
+def _extract_glyph_from_crop(crop_rgb) -> tuple[dict[str, Any] | None, bytes | None]:
+    import numpy as np
+    from PIL import Image, ImageFilter
+
+    g = np.array(crop_rgb.convert("L"), dtype=float)
+    bg = float(np.percentile(g, 75))
+    contrast = bg - g
+    mask = contrast > max(45.0, bg * 0.29)
+    parts = _components(mask)
+    if not parts:
+        return None, None
+    my, _ = zip(*parts[0])
+    top, bottom = min(my), max(my)
+    tolerance = max(13.0, (bottom - top) * 0.85)
+    kept = np.zeros(mask.shape, dtype=bool)
+    for pts in parts:
+        if len(pts) < max(2, len(parts[0]) * 0.025):
+            continue
+        yy, xx = zip(*pts)
+        if max(yy) < top - tolerance or min(yy) > bottom + tolerance:
+            continue
+        if (min(xx) < 2 or max(xx) > crop_rgb.width - 3) and len(pts) < len(parts[0]) * 0.2:
+            continue
+        for y, x in pts:
+            kept[y, x] = True
+    neighborhood = Image.fromarray((kept * 255).astype("uint8")).filter(ImageFilter.MaxFilter(3))
+    alpha_arr = np.clip((contrast - 30.0) / max(45.0, bg - 65.0), 0, 1) * np.array(neighborhood) / 255.0
+    alpha = Image.fromarray(np.uint8(alpha_arr * 255))
+    bb = alpha.point(lambda x: 255 if x > 90 else 0).getbbox()
+    if not bb:
+        return None, None
+    x1 = max(0, bb[0] - 3)
+    y1 = max(0, bb[1] - 3)
+    x2 = min(alpha.width, bb[2] + 3)
+    y2 = min(alpha.height, bb[3] + 3)
+    alpha = alpha.crop((x1, y1, x2, y2))
+
+    hi = alpha.resize((alpha.width * 8, alpha.height * 8), Image.Resampling.BICUBIC).filter(
+        ImageFilter.GaussianBlur(1.5)
+    )
+    normal = np.array(hi) > 90
+    subtle = Image.blend(hi, hi.filter(ImageFilter.MinFilter(3)), 0.35)
+    thin = np.array(subtle) > 95
+    paths = _extract_contours(thin)
+    paths_original = _extract_contours(normal)
+    if not paths or not paths_original:
+        return None, None
+
+    reduction = round(1.0 - float(thin.sum()) / max(1, int(normal.sum())), 4)
+    buf = io.BytesIO()
+    crop_rgb.crop((x1, y1, x2, y2)).save(buf, format="PNG")
+    return {
+        "width": alpha.width,
+        "height": alpha.height,
+        "paths": paths,
+        "paths_original": paths_original,
+        "reduccion_area": reduction,
+        "ink_pixels": int((np.array(alpha) > 90).sum()),
+    }, buf.getvalue()
+
+
+async def _review_crop_with_openai(expected_char: str, png_bytes: bytes) -> str:
+    """Ask OpenAI Vision to classify doubtful sample quality; never redraws glyphs."""
+    api_key = get_openai_api_key()
+    if not api_key:
+        return "needs_review"
+    b64 = base64.b64encode(png_bytes).decode("ascii")
+    payload = {
+        "model": "gpt-4o-mini",
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "Eres un revisor estricto de calidad de muestras manuscritas. "
+                    "Responde SOLO con una palabra: accepted, needs_review o excluded."
+                ),
+            },
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": (
+                            f"El carácter esperado es '{expected_char}'. "
+                            "Si el recorte está limpio, completo y corresponde al carácter, responde accepted. "
+                            "Si es dudoso o cortado, responde needs_review. "
+                            "Si es una mancha, está vacío o es otro carácter distinto, responde excluded."
+                        ),
+                    },
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+                ],
+            },
+        ],
+        "max_tokens": 10,
+        "temperature": 0,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            res = await client.post(
+                "https://api.openai.com/v1/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                json=payload,
+            )
+        if res.status_code != 200:
+            return "needs_review"
+        verdict = (
+            res.json()["choices"][0]["message"]["content"].strip().lower().rstrip(".")
+        )
+        return verdict if verdict in ("accepted", "needs_review", "excluded") else "needs_review"
+    except Exception:
+        return "needs_review"
+
+
+async def _update_job(job_id: str, **fields: Any) -> None:
+    await sb.rest_request(
+        "PATCH",
+        "processing_jobs",
+        use_service_role=True,
+        params={"id": f"eq.{job_id}"},
+        json_body=fields,
+    )
+
+
+async def process_library_job(job_id: str, user_id: str, library_id: str) -> None:
+    now_iso = lambda: datetime.now(timezone.utc).isoformat()
+    try:
+        await _update_job(job_id, status="processing", progress=5)
+        await sb.rest_request(
+            "PATCH",
+            "handwriting_libraries",
+            use_service_role=True,
+            params={"id": f"eq.{library_id}", "user_id": f"eq.{user_id}"},
+            json_body={"status": "processing"},
+        )
+        try:
+            import numpy  # noqa: F401
+            from PIL import Image  # noqa: F401
+        except ImportError as exc:
+            raise RuntimeError("missing_image_dependencies") from exc
+
+        sheets = await sb.rest_request(
+            "GET",
+            "sample_sheets",
+            use_service_role=True,
+            params={
+                "select": "id,sheet_number,storage_path",
+                "library_id": f"eq.{library_id}",
+                "user_id": f"eq.{user_id}",
+                "order": "sheet_number.asc",
+            },
+        )
+        if not sheets:
+            raise RuntimeError("no_sheets_uploaded")
+
+        glyph_boxes = _v2_glyph_boxes()
+        library_records: list[dict[str, Any]] = []
+        glyph_rows: list[dict[str, Any]] = []
+        any_sheet_needs_review = False
+        total = len(sheets)
+
+        for idx, sheet in enumerate(sheets, start=1):
+            sheet_num = sheet["sheet_number"]
+            sheet_id = sheet["id"]
+            await sb.rest_request(
+                "PATCH",
+                "sample_sheets",
+                use_service_role=True,
+                params={"id": f"eq.{sheet_id}"},
+                json_body={"status": "processing", "review_notes": None},
+            )
+            raw = await sb.storage_download("samples", sheet["storage_path"])
+            warped, sharpness, err_note = _normalize_sheet(raw)
+            if warped is None:
+                any_sheet_needs_review = True
+                await sb.rest_request(
+                    "PATCH",
+                    "sample_sheets",
+                    use_service_role=True,
+                    params={"id": f"eq.{sheet_id}"},
+                    json_body={"status": "needs_review", "review_notes": err_note},
+                )
+                continue
+
+            boxes = glyph_boxes.get(sheet_num, [])
+            extracted_count = 0
+            for ch, variant, px_box in boxes:
+                crop = warped.crop(px_box)
+                glyph, png_bytes = _extract_glyph_from_crop(crop)
+                if glyph is None or png_bytes is None:
+                    continue
+                extracted_count += 1
+                area_red = glyph["reduccion_area"]
+                ink_px = glyph["ink_pixels"]
+                doubtful = area_red < 0 or area_red >= 0.45 or ink_px < 18
+                quality = (
+                    await _review_crop_with_openai(ch, png_bytes)
+                    if doubtful
+                    else "accepted"
+                )
+                ident = f"f{sheet_num}-{ord(ch):04x}-{variant}"
+                record = {
+                    "id": ident,
+                    "tipo": "caracter",
+                    "texto": ch,
+                    "variante": variant,
+                    "ficha": sheet_num,
+                    "width": glyph["width"],
+                    "height": glyph["height"],
+                    "paths": glyph["paths"],
+                    "paths_original": glyph["paths_original"],
+                    "reduccion_area": area_red,
+                    "habilitada": quality == "accepted",
+                }
+                library_records.append(record)
+                glyph_rows.append(
+                    {
+                        "user_id": user_id,
+                        "library_id": library_id,
+                        "sheet_id": sheet_id,
+                        "text": ch,
+                        "variant": variant,
+                        "vector_path": f"{user_id}/{library_id}/biblioteca.json#{ident}",
+                        "metrics": {
+                            "width": glyph["width"],
+                            "height": glyph["height"],
+                            "reduccion_area": area_red,
+                            "sharpness": round(sharpness, 2),
+                        },
+                        "quality_status": quality,
+                    }
+                )
+
+            sheet_ok = extracted_count > 0 or sheet_num not in glyph_boxes
+            if not sheet_ok:
+                any_sheet_needs_review = True
+            await sb.rest_request(
+                "PATCH",
+                "sample_sheets",
+                use_service_role=True,
+                params={"id": f"eq.{sheet_id}"},
+                json_body={
+                    "status": "accepted" if sheet_ok else "needs_review",
+                    "review_notes": None
+                    if sheet_ok
+                    else "No se pudieron extraer muestras legibles de esta ficha. Repítela con buena luz.",
+                },
+            )
+            await _update_job(job_id, progress=min(90, 10 + round(idx * 80 / total)))
+
+        # Replace previous glyph rows for this library cleanly before inserting updated extraction.
+        await sb.rest_request(
+            "DELETE",
+            "glyph_samples",
+            use_service_role=True,
+            params={"library_id": f"eq.{library_id}", "user_id": f"eq.{user_id}"},
+        )
+        for i in range(0, len(glyph_rows), 100):
+            await sb.rest_request(
+                "POST",
+                "glyph_samples",
+                use_service_role=True,
+                json_body=glyph_rows[i : i + 100],
+            )
+
+        lib_storage_path = f"{user_id}/{library_id}/biblioteca.json"
+        await sb.storage_upload(
+            "libraries",
+            lib_storage_path,
+            json.dumps(library_records, ensure_ascii=False).encode("utf-8"),
+            "application/json",
+            upsert=True,
+        )
+        enabled_count = sum(1 for r in library_records if r["habilitada"])
+        final_lib_status = "ready" if (not any_sheet_needs_review and enabled_count > 0) else "needs_review"
+        await sb.rest_request(
+            "PATCH",
+            "handwriting_libraries",
+            use_service_role=True,
+            params={"id": f"eq.{library_id}", "user_id": f"eq.{user_id}"},
+            json_body={"status": final_lib_status, "storage_path": lib_storage_path},
+        )
+        await _update_job(job_id, status="completed", progress=100, completed_at=now_iso())
+    except Exception as exc:
+        code = str(exc) if isinstance(exc, RuntimeError) else "processing_failed"
+        await sb.rest_request(
+            "PATCH",
+            "handwriting_libraries",
+            use_service_role=True,
+            params={"id": f"eq.{library_id}", "user_id": f"eq.{user_id}"},
+            json_body={"status": "failed"},
+        )
+        await _update_job(
+            job_id,
+            status="failed",
+            error_code=code[:100],
+            completed_at=now_iso(),
+        )
+
+
+@router.post("/libraries/{library_id}/process", status_code=202)
+async def start_library_processing(
+    library_id: str,
+    background_tasks: BackgroundTasks,
+    payload: ProcessRequest | None = None,
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    lib = await require_owned_library(library_id, user)
+    sheets = await sb.rest_request(
+        "GET",
+        "sample_sheets",
+        user_token=user.access_token,
+        params={
+            "select": "id,sheet_number,status",
+            "library_id": f"eq.{lib['id']}",
+            "order": "sheet_number.asc",
+        },
+    )
+    uploaded_nums = {s["sheet_number"] for s in (sheets or [])}
+    if len(uploaded_nums) < MIN_SHEETS_FOR_PROCESSING:
+        missing = [n for n in range(1, MIN_SHEETS_FOR_PROCESSING + 1) if n not in uploaded_nums]
+        raise HTTPException(
+            status_code=400,
+            detail=f"Faltan fichas por subir antes de procesar (faltan: {missing}).",
+        )
+
+    jobs = await sb.rest_request(
+        "POST",
+        "processing_jobs",
+        use_service_role=True,
+        json_body={
+            "user_id": user.id,
+            "library_id": lib["id"],
+            "status": "queued",
+            "progress": 0,
+            "attempts": 1,
+        },
+        prefer="return=representation",
+    )
+    job = jobs[0]
+    await sb.rest_request(
+        "PATCH",
+        "handwriting_libraries",
+        use_service_role=True,
+        params={"id": f"eq.{lib['id']}"},
+        json_body={"status": "queued"},
+    )
+    run_bg = payload.run_in_background if payload is not None else True
+    if run_bg:
+        background_tasks.add_task(process_library_job, job["id"], user.id, lib["id"])
+    else:
+        await process_library_job(job["id"], user.id, lib["id"])
+        refreshed = await sb.rest_request(
+            "GET",
+            "processing_jobs",
+            user_token=user.access_token,
+            params={"select": "*", "id": f"eq.{job['id']}"},
+        )
+        if refreshed:
+            job = refreshed[0]
+    return {"job": job}
+
+
+@router.get("/jobs/{job_id}")
+async def get_job_status(
+    job_id: str,
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    jid = validate_uuid(job_id, "job_id")
+    rows = await sb.rest_request(
+        "GET",
+        "processing_jobs",
+        user_token=user.access_token,
+        params={"select": "*", "id": f"eq.{jid}"},
+    )
+    if not rows or rows[0].get("user_id") != user.id:
+        raise HTTPException(status_code=404, detail="Tarea no encontrada.")
+    return {"job": rows[0]}
