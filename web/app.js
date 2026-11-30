@@ -10,6 +10,7 @@ const state = {
   profile: null,
   library: null,
   sheets: [],
+  documents: [],
   lastDoc: null,
 };
 const margins = {
@@ -160,7 +161,52 @@ async function loadLibraries() {
     } catch (_) {}
   }
   renderSheetSlots();
+  await loadDocuments();
   updateUserUI();
+}
+
+async function loadDocuments() {
+  try {
+    const data = await api('/api/documents');
+    state.documents = data.documents || [];
+  } catch (_) {
+    state.documents = [];
+  }
+  renderSavedDocuments();
+}
+
+function renderSavedDocuments() {
+  const wrap = $('saved-docs-wrap');
+  const list = $('saved-docs-list');
+  if (!wrap || !list) return;
+  const readyDocs = (state.documents || []).filter(d => d.status === 'ready');
+  if (!readyDocs.length) {
+    wrap.hidden = true;
+    list.replaceChildren();
+    return;
+  }
+  wrap.hidden = false;
+  list.replaceChildren();
+  readyDocs.slice(0, 10).forEach(doc => {
+    const li = document.createElement('li');
+    li.className = 'doc-item';
+    const info = document.createElement('div');
+    const title = document.createElement('strong');
+    title.textContent = doc.title || 'Documento InstaWriter';
+    const meta = document.createElement('span');
+    const dateStr = doc.created_at ? new Date(doc.created_at).toLocaleDateString('es-ES') : '';
+    meta.textContent = `${doc.page_count || 1} página(s)${dateStr ? ' · ' + dateStr : ''}`;
+    info.append(title, meta);
+
+    const btn = document.createElement('a');
+    btn.className = 'slot-pick';
+    btn.href = `/api/documents/${doc.id}/download?direct=1`;
+    btn.target = '_blank';
+    btn.rel = 'noopener';
+    btn.textContent = 'Descargar PDF ↓';
+    li.append(info, btn);
+    list.append(li);
+  });
 }
 
 $('login-form').onsubmit = async e => {
@@ -503,11 +549,12 @@ $('format-form').onsubmit = async e => {
   const submitBtn = $('format-form').querySelector('button[type="submit"]');
   submitBtn.disabled = true;
   try {
+    const docTitle = ($('doc-title')?.value || '').trim() || 'Documento InstaWriter';
     const res = await api('/api/documents/generate', {
       method: 'POST',
       body: {
         library_id: state.library.id,
-        title: 'Documento InstaWriter',
+        title: docTitle,
         text: $('text').value.trim(),
         size_pt: Number($('size').value),
         ink: document.querySelector('[name=ink]:checked').value,
@@ -521,6 +568,7 @@ $('format-form').onsubmit = async e => {
       page_count: res.page_count,
       download_url: res.download_url,
     };
+    await loadDocuments();
     go('download');
   } catch (err) {
     $('format-error').textContent = err.message;
@@ -550,9 +598,11 @@ $('logout-btn').onclick = async () => {
   state.profile = null;
   state.library = null;
   state.sheets = [];
+  state.documents = [];
   state.lastDoc = null;
   pendingFiles.fill(null);
   renderSheetSlots();
+  renderSavedDocuments();
   updateUserUI();
   go('login');
   toast('Sesión cerrada.');
@@ -575,11 +625,13 @@ $('confirm-delete').onclick = async () => {
   state.profile = null;
   state.library = null;
   state.sheets = [];
+  state.documents = [];
   state.lastDoc = null;
   $('delete-password').value = '';
   pendingFiles.fill(null);
   $('photos').value = '';
   renderSheetSlots();
+  renderSavedDocuments();
   $('text').value = '';
   $('text').oninput();
   $('email').value = '';
