@@ -608,19 +608,29 @@ $('logout-btn').onclick = async () => {
   toast('Sesión cerrada.');
 };
 
-$('delete-data').onclick = () => $('delete-dialog').showModal();
+$('delete-data').onclick = () => {
+  $('delete-error').textContent = '';
+  $('delete-password').value = '';
+  $('delete-dialog').showModal();
+};
 $('confirm-delete').onclick = async () => {
   const password = $('delete-password').value;
   if (!password || password.length < 8) {
-    toast('Introduce tu contraseña para confirmar la eliminación.');
+    $('delete-error').textContent = 'Introduce tu contraseña actual (mínimo 8 caracteres).';
+    $('delete-password').focus();
     return;
   }
+  $('delete-error').textContent = '';
+  const btn = $('confirm-delete');
+  btn.disabled = true;
   try {
     await api('/api/auth/account', { method: 'DELETE', body: { password } });
   } catch (err) {
-    toast(err.message);
+    $('delete-error').textContent = err.message;
+    btn.disabled = false;
     return;
   }
+  btn.disabled = false;
   state.user = null;
   state.profile = null;
   state.library = null;
