@@ -1,4 +1,5 @@
 """Sample-sheet processing pipeline: alignment, segmentation, vectorization, and OpenAI review."""
+import asyncio
 import base64
 from datetime import datetime, timezone
 import io
@@ -413,6 +414,7 @@ async def process_library_job(job_id: str, user_id: str, library_id: str) -> Non
 
             boxes = glyph_boxes.get(sheet_num, [])
             extracted_count = 0
+            pending_reviews: list[tuple[int, str, bytes]] = []
             for ch, variant, px_box in boxes:
                 crop = warped.crop(px_box)
                 glyph, png_bytes = _extract_glyph_from_crop(crop)
@@ -422,11 +424,6 @@ async def process_library_job(job_id: str, user_id: str, library_id: str) -> Non
                 area_red = glyph["reduccion_area"]
                 ink_px = glyph["ink_pixels"]
                 doubtful = area_red < 0 or area_red >= 0.45 or ink_px < 18
-                quality = (
-                    await _review_crop_with_openai(ch, png_bytes)
-                    if doubtful
-                    else "accepted"
-                )
                 ident = f"f{sheet_num}-{ord(ch):04x}-{variant}"
                 record = {
                     "id": ident,
@@ -439,8 +436,9 @@ async def process_library_job(job_id: str, user_id: str, library_id: str) -> Non
                     "paths": glyph["paths"],
                     "paths_original": glyph["paths_original"],
                     "reduccion_area": area_red,
-                    "habilitada": quality == "accepted",
+                    "habilitada": not doubtful,
                 }
+                rec_idx = len(library_records)
                 library_records.append(record)
                 glyph_rows.append(
                     {
@@ -456,9 +454,24 @@ async def process_library_job(job_id: str, user_id: str, library_id: str) -> Non
                             "reduccion_area": area_red,
                             "sharpness": round(sharpness, 2),
                         },
-                        "quality_status": quality,
+                        "quality_status": "needs_review" if doubtful else "accepted",
                     }
                 )
+                if doubtful and len(pending_reviews) < 15:
+                    pending_reviews.append((rec_idx, ch, png_bytes))
+
+            if pending_reviews:
+                sem = asyncio.Semaphore(5)
+
+                async def _run_review(item: tuple[int, str, bytes]) -> tuple[int, str]:
+                    idx_r, ch_r, png_r = item
+                    async with sem:
+                        return idx_r, await _review_crop_with_openai(ch_r, png_r)
+
+                verdicts = await asyncio.gather(*(_run_review(it) for it in pending_reviews))
+                for idx_r, verdict in verdicts:
+                    library_records[idx_r]["habilitada"] = verdict == "accepted"
+                    glyph_rows[idx_r]["quality_status"] = verdict
 
             sheet_ok = extracted_count > 0 or sheet_num not in glyph_boxes
             if not sheet_ok:

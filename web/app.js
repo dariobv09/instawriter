@@ -1,12 +1,15 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const onboard = ['welcome', 'how', 'sheets', 'result'];
-let side = 'odd', files = [];
+const TOTAL_SHEETS = 7;
+let side = 'odd';
+const pendingFiles = new Array(TOTAL_SHEETS).fill(null);
 let authMode = 'login';
 const state = {
   user: null,
   profile: null,
   library: null,
+  sheets: [],
   lastDoc: null,
 };
 const margins = {
@@ -148,6 +151,15 @@ async function loadLibraries() {
   const data = await api('/api/libraries');
   const libs = data.libraries || [];
   state.library = libs.find(l => l.status === 'ready') || libs[0] || null;
+  state.sheets = [];
+  if (state.library) {
+    try {
+      const detail = await api(`/api/libraries/${state.library.id}`);
+      state.library = detail.library;
+      state.sheets = detail.sheets || [];
+    } catch (_) {}
+  }
+  renderSheetSlots();
   updateUserUI();
 }
 
@@ -215,15 +227,107 @@ $('welcome-next').onclick = async () => {
 };
 
 // --- Plantilla y subida de 7 fichas ---
+function setSheetsProgress(percent, text) {
+  const wrap = $('sheets-progress-wrap');
+  const bar = $('sheets-progress-bar');
+  if (percent === null) {
+    wrap.hidden = true;
+    bar.style.width = '0%';
+  } else {
+    wrap.hidden = false;
+    bar.style.width = Math.max(0, Math.min(100, percent)) + '%';
+  }
+  if (text !== undefined) $('sheets-status').textContent = text;
+}
+
+function validateSheetFile(f) {
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(f.type)) {
+    return 'Formato no compatible (usa JPG, PNG o WebP).';
+  }
+  if (f.size > 15 * 1024 * 1024) {
+    return 'Supera el máximo de 15 MB.';
+  }
+  return null;
+}
+
+function renderSheetSlots() {
+  const list = $('sheet-slots');
+  if (!list) return;
+  list.replaceChildren();
+  const byNum = new Map((state.sheets || []).map(s => [s.sheet_number, s]));
+  for (let n = 1; n <= TOTAL_SHEETS; n++) {
+    const localFile = pendingFiles[n - 1];
+    const remote = byNum.get(n);
+    const li = document.createElement('li');
+    li.className = 'sheet-slot';
+    const info = document.createElement('div');
+    info.className = 'sheet-slot-info';
+    const title = document.createElement('strong');
+    title.textContent = `Página ${n}`;
+    const sub = document.createElement('span');
+
+    if (localFile) {
+      sub.textContent = `Lista para subir: ${localFile.name} (${(localFile.size / 1024 / 1024).toFixed(1)} MB)`;
+    } else if (remote) {
+      if (remote.status === 'accepted') {
+        li.classList.add('is-ok');
+        sub.textContent = 'Aceptada ✓';
+      } else if (remote.status === 'needs_review' || remote.status === 'failed') {
+        li.classList.add('is-review');
+        sub.textContent = `Revisar ! — ${remote.review_notes || 'Repite esta foto con buena luz.'}`;
+      } else if (remote.status === 'processing') {
+        sub.textContent = 'Procesando…';
+      } else {
+        sub.textContent = 'Subida (pendiente de procesar)';
+      }
+    } else {
+      sub.textContent = 'Pendiente de foto';
+    }
+    info.append(title, sub);
+
+    const pick = document.createElement('label');
+    pick.className = 'slot-pick';
+    pick.textContent = localFile || remote ? 'Cambiar' : 'Subir';
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/jpeg,image/png,image/webp';
+    input.onchange = () => {
+      const f = input.files?.[0];
+      if (!f) return;
+      const err = validateSheetFile(f);
+      if (err) {
+        toast(`Página ${n}: ${err}`);
+        input.value = '';
+        return;
+      }
+      pendingFiles[n - 1] = f;
+      renderSheetSlots();
+    };
+    pick.append(input);
+    li.append(info, pick);
+    list.append(li);
+  }
+}
+
 $('templates').onclick = () => toast('Descargando plantilla-instawriter.pdf (7 páginas)…');
 $('photos').onchange = () => {
-  files = Array.from($('photos').files);
-  $('file-list').replaceChildren();
-  files.forEach(f => {
-    const li = document.createElement('li');
-    li.textContent = f.name + ' · ' + (f.size / 1024 / 1024).toFixed(1) + ' MB';
-    $('file-list').append(li);
+  const chosen = Array.from($('photos').files);
+  if (!chosen.length) return;
+  if (chosen.length > TOTAL_SHEETS) {
+    toast(`Has seleccionado ${chosen.length} fotos; el máximo es ${TOTAL_SHEETS}.`);
+    return;
+  }
+  for (let i = 0; i < chosen.length; i++) {
+    const err = validateSheetFile(chosen[i]);
+    if (err) {
+      toast(`${chosen[i].name}: ${err}`);
+      return;
+    }
+  }
+  chosen.forEach((f, idx) => {
+    pendingFiles[idx] = f;
   });
+  renderSheetSlots();
 };
 
 function result(issue, message) {
@@ -238,16 +342,24 @@ function result(issue, message) {
 $('retry-sheets').onclick = () => go('sheets');
 
 $('send-sheets').onclick = async () => {
-  const bad = files.some(
-    f => !['image/jpeg', 'image/png', 'image/webp'].includes(f.type) || f.size > 15 * 1024 * 1024
-  );
-  if (files.length !== 7 || bad) {
-    result(
-      true,
-      bad
-        ? 'Hay un archivo incompatible o de más de 15 MB. Selecciona siete imágenes JPG, PNG o WebP.'
-        : 'Has seleccionado ' + files.length + ' fotos. Necesitamos siete, una por página.'
-    );
+  const byNum = new Map((state.sheets || []).map(s => [s.sheet_number, s]));
+  const missingNums = [];
+  const toUpload = [];
+  for (let n = 1; n <= TOTAL_SHEETS; n++) {
+    const localFile = pendingFiles[n - 1];
+    if (localFile) {
+      const err = validateSheetFile(localFile);
+      if (err) {
+        result(true, `Página ${n}: ${err}`);
+        return;
+      }
+      toUpload.push({ sheetNumber: n, file: localFile });
+    } else if (!byNum.has(n)) {
+      missingNums.push(n);
+    }
+  }
+  if (missingNums.length > 0) {
+    result(true, `Faltan fotos por seleccionar (páginas: ${missingNums.join(', ')}).`);
     return;
   }
 
@@ -255,41 +367,53 @@ $('send-sheets').onclick = async () => {
   btn.disabled = true;
   try {
     if (!state.library) {
-      $('sheets-status').textContent = 'Creando tu biblioteca personal…';
+      setSheetsProgress(5, 'Creando tu biblioteca personal…');
       const created = await api('/api/libraries', { method: 'POST', body: { name: 'Mi letra' } });
       state.library = created.library;
     }
     const libId = state.library.id;
-    for (let i = 0; i < files.length; i++) {
-      $('sheets-status').textContent = `Subiendo ficha ${i + 1} de 7…`;
+    for (let i = 0; i < toUpload.length; i++) {
+      const { sheetNumber, file } = toUpload[i];
+      const pct = 10 + Math.round(((i + 1) / Math.max(1, toUpload.length)) * 45);
+      setSheetsProgress(pct, `Subiendo página ${sheetNumber} (${i + 1}/${toUpload.length})…`);
       const form = new FormData();
-      form.append('sheet_number', String(i + 1));
-      form.append('file', files[i]);
+      form.append('sheet_number', String(sheetNumber));
+      form.append('file', file);
       await api(`/api/libraries/${libId}/sheets`, { method: 'POST', body: form });
+      pendingFiles[sheetNumber - 1] = null;
     }
-    $('sheets-status').textContent = 'Procesando y vectorizando tus trazos…';
+    $('photos').value = '';
+    setSheetsProgress(60, 'Procesando y vectorizando tus trazos…');
     let { job } = await api(`/api/libraries/${libId}/process`, {
       method: 'POST',
       body: { run_in_background: false },
     });
     while (job && (job.status === 'queued' || job.status === 'processing')) {
+      const jp = typeof job.progress === 'number' ? Math.max(60, 60 + Math.round(job.progress * 0.35)) : 75;
+      setSheetsProgress(jp, `Analizando fichas (${job.progress || 0} %)…`);
       await new Promise(r => setTimeout(r, 1500));
       job = (await api(`/api/jobs/${job.id}`)).job;
     }
+    if (job?.status === 'failed') {
+      throw new Error(`El procesamiento falló (${job.error_code || 'error interno'}).`);
+    }
     const detail = await api(`/api/libraries/${libId}`);
     state.library = detail.library;
+    state.sheets = detail.sheets || [];
+    renderSheetSlots();
     updateUserUI();
+    setSheetsProgress(100, detail.library.status === 'ready' ? 'Biblioteca completada.' : 'Revisión necesaria en algunas fichas.');
     if (detail.library.status === 'ready') {
       result(false, `Biblioteca lista con ${detail.sample_summary.accepted} muestras aceptadas.`);
     } else {
-      const badSheets = (detail.sheets || [])
+      const badSheets = state.sheets
         .filter(s => s.status !== 'accepted')
-        .map(s => `Ficha ${s.sheet_number}: ${s.review_notes || 'revisar nitidez'}`)
+        .map(s => `Página ${s.sheet_number}: ${s.review_notes || 'revisar nitidez'}`)
         .join(' · ');
       result(true, badSheets || 'Algunas fichas necesitan una foto más nítida.');
     }
   } catch (err) {
-    $('sheets-status').textContent = err.message;
+    setSheetsProgress(null, err.message);
     toast(err.message);
   } finally {
     btn.disabled = false;
@@ -425,7 +549,10 @@ $('logout-btn').onclick = async () => {
   state.user = null;
   state.profile = null;
   state.library = null;
+  state.sheets = [];
   state.lastDoc = null;
+  pendingFiles.fill(null);
+  renderSheetSlots();
   updateUserUI();
   go('login');
   toast('Sesión cerrada.');
@@ -447,11 +574,12 @@ $('confirm-delete').onclick = async () => {
   state.user = null;
   state.profile = null;
   state.library = null;
+  state.sheets = [];
   state.lastDoc = null;
   $('delete-password').value = '';
-  files = [];
+  pendingFiles.fill(null);
   $('photos').value = '';
-  $('file-list').replaceChildren();
+  renderSheetSlots();
   $('text').value = '';
   $('text').oninput();
   $('email').value = '';

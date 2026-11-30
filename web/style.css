@@ -38,3 +38,14 @@ dialog{overflow-y:auto}
 .legal-table{width:100%;border-collapse:collapse;font-size:13px;line-height:1.5;color:var(--soft)}
 .legal-table th,.legal-table td{border:1px solid var(--line);padding:10px;text-align:left;vertical-align:top}
 .legal-table th{color:var(--fg);font-weight:600;background:rgba(32,40,32,.04)}
+.sheet-slots{list-style:none;padding:0;margin:16px 0 0;border-top:1px solid var(--line)}
+.sheet-slot{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid var(--line);font-size:13px}
+.sheet-slot-info{flex:1;min-width:0;overflow-wrap:anywhere}
+.sheet-slot-info strong{display:block;font-weight:600;color:var(--fg)}
+.sheet-slot-info span{display:block;color:var(--soft);margin-top:2px}
+.sheet-slot.is-review .sheet-slot-info span{color:#9a3412}
+.sheet-slot.is-ok .sheet-slot-info span{color:#166534}
+.slot-pick{border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:12px;cursor:pointer;white-space:nowrap;margin:0}
+.slot-pick input{display:none}
+.progress-track{width:100%;height:6px;background:rgba(32,40,32,.12);border-radius:999px;overflow:hidden;margin-top:16px}
+.progress-bar{height:100%;width:0;background:var(--fg);transition:width .25s ease}
