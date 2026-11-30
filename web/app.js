@@ -59,8 +59,10 @@ function updateUserUI() {
   const ready = hasReadyLibrary();
   $('mode-badge').hidden = !loggedIn;
   $('mode-badge').textContent = loggedIn ? state.user.email : '';
-  if ($('home-editor-btn')) {
-    $('home-editor-btn').disabled = !ready;
+  if ($('home-composer')) {
+    $('home-composer').classList.toggle('is-disabled', !ready);
+    $('text').disabled = !ready;
+    $('text-next').disabled = !ready;
     $('home-lock-note').hidden = ready;
   }
   if ($('sheets-status')) {
@@ -86,7 +88,11 @@ function routeView() {
       return;
     }
   }
-  if (state.user && ['editor', 'format', 'download'].includes(route) && !hasReadyLibrary()) {
+  if (route === 'editor') {
+    go('home');
+    return;
+  }
+  if (state.user && ['format', 'download'].includes(route) && !hasReadyLibrary()) {
     toast('Primero debes enviar y procesar tus 7 fichas.');
     if (location.hash !== '#sheets') {
       location.hash = 'sheets';
@@ -120,7 +126,7 @@ function routeView() {
   } else {
     window.scrollTo(0, 0);
   }
-  if (route === 'editor') requestAnimationFrame(resizeEditor);
+  if (route === 'home') requestAnimationFrame(resizeEditor);
   if (route === 'format') updatePreview();
   if (route === 'download' && state.lastDoc) {
     $('pdf-filename').textContent = `instawriter-${state.lastDoc.id.slice(0, 8)}.pdf`;
@@ -472,8 +478,18 @@ $('send-sheets').onclick = async () => {
 // --- Editor y formato ---
 function resizeEditor() {
   const t = $('text');
+  if (!t) return;
   t.style.height = 'auto';
-  t.style.height = Math.min(Math.max(t.scrollHeight, 64), 420) + 'px';
+  const nextHeight = Math.min(Math.max(t.scrollHeight, 52), 340);
+  t.style.height = nextHeight + 'px';
+  t.style.overflowY = t.scrollHeight > 340 ? 'auto' : 'hidden';
+}
+if ($('home-composer')) {
+  $('home-composer').onclick = e => {
+    if (e.target !== $('text-next') && !$('text-next').contains(e.target) && !$('text').disabled) {
+      $('text').focus();
+    }
+  };
 }
 function wordCount() {
   return $('text').value.trim().split(/\s+/).filter(Boolean).length;
