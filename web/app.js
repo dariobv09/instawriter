@@ -418,9 +418,10 @@ $('send-sheets').onclick = async () => {
       state.library = created.library;
     }
     const libId = state.library.id;
+    const uploadedSet = new Set(toUpload.map(u => u.sheetNumber));
     for (let i = 0; i < toUpload.length; i++) {
       const { sheetNumber, file } = toUpload[i];
-      const pct = 10 + Math.round(((i + 1) / Math.max(1, toUpload.length)) * 45);
+      const pct = 10 + Math.round(((i + 1) / Math.max(1, toUpload.length)) * 35);
       setSheetsProgress(pct, `Subiendo página ${sheetNumber} (${i + 1}/${toUpload.length})…`);
       const form = new FormData();
       form.append('sheet_number', String(sheetNumber));
@@ -429,21 +430,23 @@ $('send-sheets').onclick = async () => {
       pendingFiles[sheetNumber - 1] = null;
     }
     $('photos').value = '';
-    setSheetsProgress(60, 'Procesando y vectorizando tus trazos…');
-    let { job } = await api(`/api/libraries/${libId}/process`, {
-      method: 'POST',
-      body: { run_in_background: false },
-    });
-    while (job && (job.status === 'queued' || job.status === 'processing')) {
-      const jp = typeof job.progress === 'number' ? Math.max(60, 60 + Math.round(job.progress * 0.35)) : 75;
-      setSheetsProgress(jp, `Analizando fichas (${job.progress || 0} %)…`);
-      await new Promise(r => setTimeout(r, 1500));
-      job = (await api(`/api/jobs/${job.id}`)).job;
+
+    const toProcess = [];
+    for (let n = 1; n <= TOTAL_SHEETS; n++) {
+      const existing = byNum.get(n);
+      if (uploadedSet.has(n) || !existing || existing.status !== 'accepted') {
+        toProcess.push(n);
+      }
     }
-    if (job?.status === 'failed') {
-      throw new Error(`El procesamiento falló (${job.error_code || 'error interno'}).`);
+    for (let i = 0; i < toProcess.length; i++) {
+      const n = toProcess[i];
+      const pct = 45 + Math.round(((i + 1) / Math.max(1, toProcess.length)) * 45);
+      setSheetsProgress(pct, `Procesando página ${n} (${i + 1}/${toProcess.length})…`);
+      await api(`/api/libraries/${libId}/process-sheet/${n}`, { method: 'POST' });
     }
-    const detail = await api(`/api/libraries/${libId}`);
+
+    setSheetsProgress(95, 'Finalizando biblioteca…');
+    const detail = await api(`/api/libraries/${libId}/finalize`, { method: 'POST' });
     state.library = detail.library;
     state.sheets = detail.sheets || [];
     renderSheetSlots();

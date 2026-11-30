@@ -12,7 +12,12 @@ from pydantic import BaseModel
 
 from backend import supabase_client as sb
 from backend.auth import AuthenticatedUser, get_current_user
-from backend.config import MIN_SHEETS_FOR_PROCESSING, get_openai_api_key
+from backend.config import (
+    MAX_SHEET_NUMBER,
+    MIN_SHEET_NUMBER,
+    MIN_SHEETS_FOR_PROCESSING,
+    get_openai_api_key,
+)
 from backend.libraries import require_owned_library, validate_uuid
 
 router = APIRouter(prefix="/api", tags=["processing"])
@@ -23,15 +28,9 @@ CANONICAL_H_PX = 2339  # ~200 DPI over 297 mm
 MM_TO_CANONICAL = CANONICAL_W_PX / 210.0
 CROSS_MM = ((10.0, 10.0), (200.0, 10.0), (10.0, 287.0), (200.0, 287.0))
 
-V2_CHAR_PAGES: dict[int, list[str]] = {
-    1: list("abcdefghijklmnñopqrstuvwxyzáéíóúü"),
-    2: list("ABCDEFGHIJKLMNÑOPQRSTUVWXYZÁÉÍÓÚÜ"),
-    3: list("0123456789.,;:¿?¡!()[]+-=/%") + ["«", "»", '"', "'", "@", "#", "&", "*", "_"],
-}
-
 
 class ProcessRequest(BaseModel):
-    run_in_background: bool = True
+    run_in_background: bool = False
 
 
 COORDS_PATH = Path(__file__).resolve().parent / "template_v3_coords.json"
@@ -352,6 +351,136 @@ async def _update_job(job_id: str, **fields: Any) -> None:
     )
 
 
+async def _process_single_sheet(
+    user_id: str,
+    library_id: str,
+    sheet: dict[str, Any],
+    glyph_boxes: dict[int, list[tuple[str, int, tuple[int, int, int, int]]]],
+) -> tuple[list[dict[str, Any]], bool, str | None]:
+    sheet_num = int(sheet["sheet_number"])
+    sheet_id = sheet["id"]
+    await sb.rest_request(
+        "PATCH",
+        "sample_sheets",
+        use_service_role=True,
+        params={"id": f"eq.{sheet_id}"},
+        json_body={"status": "processing", "review_notes": None},
+    )
+    raw = await sb.storage_download("samples", sheet["storage_path"])
+    warped, sharpness, err_note = _normalize_sheet(raw)
+    if warped is None:
+        await sb.rest_request(
+            "DELETE",
+            "glyph_samples",
+            use_service_role=True,
+            params={"sheet_id": f"eq.{sheet_id}", "user_id": f"eq.{user_id}"},
+        )
+        await sb.rest_request(
+            "PATCH",
+            "sample_sheets",
+            use_service_role=True,
+            params={"id": f"eq.{sheet_id}"},
+            json_body={"status": "needs_review", "review_notes": err_note},
+        )
+        return [], False, err_note
+
+    boxes = glyph_boxes.get(sheet_num, [])
+    sheet_records: list[dict[str, Any]] = []
+    sheet_rows: list[dict[str, Any]] = []
+    pending_reviews: list[tuple[int, str, bytes]] = []
+
+    for ch, variant, px_box in boxes:
+        crop = warped.crop(px_box)
+        glyph, png_bytes = _extract_glyph_from_crop(crop)
+        if glyph is None or png_bytes is None:
+            continue
+        area_red = glyph["reduccion_area"]
+        ink_px = glyph["ink_pixels"]
+        doubtful = area_red < 0 or area_red >= 0.45 or ink_px < 18
+        ident = f"f{sheet_num}-{ord(ch):04x}-{variant}"
+        record = {
+            "id": ident,
+            "tipo": "caracter",
+            "texto": ch,
+            "variante": variant,
+            "ficha": sheet_num,
+            "width": glyph["width"],
+            "height": glyph["height"],
+            "paths": glyph["paths"],
+            "paths_original": glyph["paths_original"],
+            "reduccion_area": area_red,
+            "habilitada": not doubtful,
+        }
+        rec_idx = len(sheet_records)
+        sheet_records.append(record)
+        sheet_rows.append(
+            {
+                "user_id": user_id,
+                "library_id": library_id,
+                "sheet_id": sheet_id,
+                "text": ch,
+                "variant": variant,
+                "vector_path": f"{user_id}/{library_id}/biblioteca.json#{ident}",
+                "metrics": {
+                    "width": glyph["width"],
+                    "height": glyph["height"],
+                    "reduccion_area": area_red,
+                    "sharpness": round(sharpness, 2),
+                },
+                "quality_status": "needs_review" if doubtful else "accepted",
+            }
+        )
+        if doubtful and len(pending_reviews) < 15:
+            pending_reviews.append((rec_idx, ch, png_bytes))
+
+    if pending_reviews:
+        sem = asyncio.Semaphore(5)
+
+        async def _run_review(item: tuple[int, str, bytes]) -> tuple[int, str]:
+            idx_r, ch_r, png_r = item
+            async with sem:
+                return idx_r, await _review_crop_with_openai(ch_r, png_r)
+
+        verdicts = await asyncio.gather(*(_run_review(it) for it in pending_reviews))
+        for idx_r, verdict in verdicts:
+            sheet_records[idx_r]["habilitada"] = verdict == "accepted"
+            sheet_rows[idx_r]["quality_status"] = verdict
+
+    sheet_ok = len(sheet_records) > 0 or sheet_num not in glyph_boxes
+    note = None if sheet_ok else "No se pudieron extraer muestras legibles de esta ficha. Repítela con buena luz."
+
+    await sb.rest_request(
+        "DELETE",
+        "glyph_samples",
+        use_service_role=True,
+        params={"sheet_id": f"eq.{sheet_id}", "user_id": f"eq.{user_id}"},
+    )
+    for i in range(0, len(sheet_rows), 100):
+        await sb.rest_request(
+            "POST",
+            "glyph_samples",
+            use_service_role=True,
+            json_body=sheet_rows[i : i + 100],
+        )
+
+    sheet_json_path = f"{user_id}/{library_id}/sheet-{sheet_num}.json"
+    await sb.storage_upload(
+        "libraries",
+        sheet_json_path,
+        json.dumps(sheet_records, ensure_ascii=False).encode("utf-8"),
+        "application/json",
+        upsert=True,
+    )
+    await sb.rest_request(
+        "PATCH",
+        "sample_sheets",
+        use_service_role=True,
+        params={"id": f"eq.{sheet_id}"},
+        json_body={"status": "accepted" if sheet_ok else "needs_review", "review_notes": note},
+    )
+    return sheet_records, sheet_ok, note
+
+
 async def process_library_job(job_id: str, user_id: str, library_id: str) -> None:
     now_iso = lambda: datetime.now(timezone.utc).isoformat()
     try:
@@ -385,125 +514,17 @@ async def process_library_job(job_id: str, user_id: str, library_id: str) -> Non
 
         glyph_boxes = _v2_glyph_boxes()
         library_records: list[dict[str, Any]] = []
-        glyph_rows: list[dict[str, Any]] = []
         any_sheet_needs_review = False
         total = len(sheets)
 
         for idx, sheet in enumerate(sheets, start=1):
-            sheet_num = sheet["sheet_number"]
-            sheet_id = sheet["id"]
-            await sb.rest_request(
-                "PATCH",
-                "sample_sheets",
-                use_service_role=True,
-                params={"id": f"eq.{sheet_id}"},
-                json_body={"status": "processing", "review_notes": None},
+            sheet_records, sheet_ok, _ = await _process_single_sheet(
+                user_id, library_id, sheet, glyph_boxes
             )
-            raw = await sb.storage_download("samples", sheet["storage_path"])
-            warped, sharpness, err_note = _normalize_sheet(raw)
-            if warped is None:
-                any_sheet_needs_review = True
-                await sb.rest_request(
-                    "PATCH",
-                    "sample_sheets",
-                    use_service_role=True,
-                    params={"id": f"eq.{sheet_id}"},
-                    json_body={"status": "needs_review", "review_notes": err_note},
-                )
-                continue
-
-            boxes = glyph_boxes.get(sheet_num, [])
-            extracted_count = 0
-            pending_reviews: list[tuple[int, str, bytes]] = []
-            for ch, variant, px_box in boxes:
-                crop = warped.crop(px_box)
-                glyph, png_bytes = _extract_glyph_from_crop(crop)
-                if glyph is None or png_bytes is None:
-                    continue
-                extracted_count += 1
-                area_red = glyph["reduccion_area"]
-                ink_px = glyph["ink_pixels"]
-                doubtful = area_red < 0 or area_red >= 0.45 or ink_px < 18
-                ident = f"f{sheet_num}-{ord(ch):04x}-{variant}"
-                record = {
-                    "id": ident,
-                    "tipo": "caracter",
-                    "texto": ch,
-                    "variante": variant,
-                    "ficha": sheet_num,
-                    "width": glyph["width"],
-                    "height": glyph["height"],
-                    "paths": glyph["paths"],
-                    "paths_original": glyph["paths_original"],
-                    "reduccion_area": area_red,
-                    "habilitada": not doubtful,
-                }
-                rec_idx = len(library_records)
-                library_records.append(record)
-                glyph_rows.append(
-                    {
-                        "user_id": user_id,
-                        "library_id": library_id,
-                        "sheet_id": sheet_id,
-                        "text": ch,
-                        "variant": variant,
-                        "vector_path": f"{user_id}/{library_id}/biblioteca.json#{ident}",
-                        "metrics": {
-                            "width": glyph["width"],
-                            "height": glyph["height"],
-                            "reduccion_area": area_red,
-                            "sharpness": round(sharpness, 2),
-                        },
-                        "quality_status": "needs_review" if doubtful else "accepted",
-                    }
-                )
-                if doubtful and len(pending_reviews) < 15:
-                    pending_reviews.append((rec_idx, ch, png_bytes))
-
-            if pending_reviews:
-                sem = asyncio.Semaphore(5)
-
-                async def _run_review(item: tuple[int, str, bytes]) -> tuple[int, str]:
-                    idx_r, ch_r, png_r = item
-                    async with sem:
-                        return idx_r, await _review_crop_with_openai(ch_r, png_r)
-
-                verdicts = await asyncio.gather(*(_run_review(it) for it in pending_reviews))
-                for idx_r, verdict in verdicts:
-                    library_records[idx_r]["habilitada"] = verdict == "accepted"
-                    glyph_rows[idx_r]["quality_status"] = verdict
-
-            sheet_ok = extracted_count > 0 or sheet_num not in glyph_boxes
+            library_records.extend(sheet_records)
             if not sheet_ok:
                 any_sheet_needs_review = True
-            await sb.rest_request(
-                "PATCH",
-                "sample_sheets",
-                use_service_role=True,
-                params={"id": f"eq.{sheet_id}"},
-                json_body={
-                    "status": "accepted" if sheet_ok else "needs_review",
-                    "review_notes": None
-                    if sheet_ok
-                    else "No se pudieron extraer muestras legibles de esta ficha. Repítela con buena luz.",
-                },
-            )
             await _update_job(job_id, progress=min(90, 10 + round(idx * 80 / total)))
-
-        # Replace previous glyph rows for this library cleanly before inserting updated extraction.
-        await sb.rest_request(
-            "DELETE",
-            "glyph_samples",
-            use_service_role=True,
-            params={"library_id": f"eq.{library_id}", "user_id": f"eq.{user_id}"},
-        )
-        for i in range(0, len(glyph_rows), 100):
-            await sb.rest_request(
-                "POST",
-                "glyph_samples",
-                use_service_role=True,
-                json_body=glyph_rows[i : i + 100],
-            )
 
         lib_storage_path = f"{user_id}/{library_id}/biblioteca.json"
         await sb.storage_upload(
@@ -538,6 +559,110 @@ async def process_library_job(job_id: str, user_id: str, library_id: str) -> Non
             error_code=code[:100],
             completed_at=now_iso(),
         )
+
+
+@router.post("/libraries/{library_id}/process-sheet/{sheet_number}")
+async def process_single_sheet_endpoint(
+    library_id: str,
+    sheet_number: int,
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Serverless-safe synchronous processing for a single uploaded sheet."""
+    if not (MIN_SHEET_NUMBER <= sheet_number <= MAX_SHEET_NUMBER):
+        raise HTTPException(status_code=400, detail="Número de ficha no válido.")
+    lib = await require_owned_library(library_id, user)
+    try:
+        import numpy  # noqa: F401
+        from PIL import Image  # noqa: F401
+    except ImportError as exc:
+        raise HTTPException(status_code=503, detail="Dependencias de imagen no disponibles.") from exc
+
+    sheets = await sb.rest_request(
+        "GET",
+        "sample_sheets",
+        use_service_role=True,
+        params={
+            "select": "id,sheet_number,storage_path",
+            "library_id": f"eq.{lib['id']}",
+            "user_id": f"eq.{user.id}",
+            "sheet_number": f"eq.{sheet_number}",
+            "limit": "1",
+        },
+    )
+    if not sheets:
+        raise HTTPException(status_code=404, detail=f"La ficha {sheet_number} no está subida todavía.")
+
+    records, sheet_ok, note = await _process_single_sheet(
+        user.id, lib["id"], sheets[0], _v2_glyph_boxes()
+    )
+    return {
+        "sheet_number": sheet_number,
+        "status": "accepted" if sheet_ok else "needs_review",
+        "review_notes": note,
+        "extracted_count": len(records),
+        "accepted_count": sum(1 for r in records if r["habilitada"]),
+    }
+
+
+@router.post("/libraries/{library_id}/finalize")
+async def finalize_library_endpoint(
+    library_id: str,
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Merge per-sheet extractions into biblioteca.json and mark library ready/needs_review."""
+    lib = await require_owned_library(library_id, user)
+    sheets = await sb.rest_request(
+        "GET",
+        "sample_sheets",
+        use_service_role=True,
+        params={
+            "select": "id,sheet_number,status,review_notes",
+            "library_id": f"eq.{lib['id']}",
+            "user_id": f"eq.{user.id}",
+            "order": "sheet_number.asc",
+        },
+    )
+    uploaded_nums = {s["sheet_number"] for s in (sheets or [])}
+    if len(uploaded_nums) < MIN_SHEETS_FOR_PROCESSING:
+        missing = [n for n in range(1, MIN_SHEETS_FOR_PROCESSING + 1) if n not in uploaded_nums]
+        raise HTTPException(status_code=400, detail=f"Faltan fichas por subir (faltan: {missing}).")
+
+    library_records: list[dict[str, Any]] = []
+    for sheet in sheets:
+        if sheet["status"] != "accepted":
+            continue
+        sheet_json_path = f"{user.id}/{lib['id']}/sheet-{sheet['sheet_number']}.json"
+        try:
+            raw_json = await sb.storage_download("libraries", sheet_json_path)
+            library_records.extend(json.loads(raw_json.decode("utf-8")))
+        except HTTPException:
+            continue
+
+    lib_storage_path = f"{user.id}/{lib['id']}/biblioteca.json"
+    await sb.storage_upload(
+        "libraries",
+        lib_storage_path,
+        json.dumps(library_records, ensure_ascii=False).encode("utf-8"),
+        "application/json",
+        upsert=True,
+    )
+    any_review = any(s["status"] != "accepted" for s in sheets)
+    enabled_count = sum(1 for r in library_records if r.get("habilitada"))
+    final_status = "ready" if (not any_review and enabled_count > 0) else "needs_review"
+
+    updated = await sb.rest_request(
+        "PATCH",
+        "handwriting_libraries",
+        use_service_role=True,
+        params={"id": f"eq.{lib['id']}", "user_id": f"eq.{user.id}"},
+        json_body={"status": final_status, "storage_path": lib_storage_path},
+        prefer="return=representation",
+    )
+    return {
+        "library": updated[0] if updated else {**lib, "status": final_status, "storage_path": lib_storage_path},
+        "sheets": sheets,
+        "sample_summary": {"total": len(library_records), "accepted": enabled_count},
+    }
 
 
 @router.post("/libraries/{library_id}/process", status_code=202)

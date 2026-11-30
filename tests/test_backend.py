@@ -44,7 +44,9 @@ def run_tests():
     from app import app, _supabase_check
     route_count = len(app.router.routes)
     assert route_count >= 9, f"Expected >=9 routes, got {route_count}"
-    print(f"PASS: app has {route_count} routes registered", flush=True)
+    from backend.processing import ProcessRequest
+    assert ProcessRequest().run_in_background is False
+    print(f"PASS: app has {route_count} routes registered (sync serverless default)", flush=True)
 
     # 4. Auth module validation
     from backend.auth import CredentialsPayload, _normalize_email
