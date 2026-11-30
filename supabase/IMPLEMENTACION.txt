@@ -70,3 +70,11 @@ Revisar politicas definitivas, probar aislamiento entre dos usuarios, enlaces
 caducados, reintentos, fallos y borrado completo. Anadir cuotas, suscripciones
 y pagos despues del recorrido basico. Configurar variables en Vercel y verificar
 el despliegue concreto, no solo las comprobaciones locales.
+
+8. PENDIENTES EN TEXTOS LEGALES (web/index.html -> #policy-dialog)
+- Rellenar [DOMINIO WEB] en Aviso Legal (punto 1).
+- Rellenar [CORREO ELECTRÓNICO] en Aviso Legal (punto 1) y Privacidad (puntos 1 y 7).
+- Completar datos identificativos reales del titular (nombre/razon social, NIF/CIF y domicilio si aplica segun LSSI-CE) en lugar de "Equipo de InstaWriter".
+- Alinear codigo vs politica de "no almacenamiento de textos": actualmente backend/documents.py y 002_documents.sql guardan text_content y el PDF en Storage; decidir antes del lanzamiento si se borra text_content tras generar el PDF o si se actualiza la politica.
+- Alinear la descripcion de OpenAI en el punto 6: hoy se usa para revisar muestras caligraficas dudosas, no para procesar los textos del usuario.
+- Anadir Terminos/Condiciones de Uso (y clausula de pagos/suscripciones cuando se activen).

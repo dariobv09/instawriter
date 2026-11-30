@@ -202,7 +202,7 @@ $('welcome-next').onclick = async () => {
   try {
     const res = await api('/api/auth/consent', {
       method: 'PUT',
-      body: { policy_version: 'borrador-2026-11' },
+      body: { policy_version: '2026-11-30' },
     });
     state.profile = res.profile;
   } catch (err) {
