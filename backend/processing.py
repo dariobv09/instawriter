@@ -78,34 +78,51 @@ def _solve_homography(src_pts: list[tuple[float, float]], dst_pts: list[tuple[fl
 def _find_corner_crosses(gray_arr) -> list[tuple[float, float]] | None:
     """Locate the four printed '+' registration crosses near the A4 sheet corners."""
     import numpy as np
+    from PIL import Image, ImageFilter
 
     h, w = gray_arr.shape
-    bg = float(np.percentile(gray_arr, 75))
-    dark = (bg - gray_arr) > max(35.0, bg * 0.25)
+    paper_hi = float(np.percentile(gray_arr, 85))
+    paper_ys, paper_xs = np.where(gray_arr > max(90.0, paper_hi * 0.62))
+    if len(paper_xs) > (w * h * 0.15):
+        px0, px1 = int(np.percentile(paper_xs, 1)), int(np.percentile(paper_xs, 99))
+        py0, py1 = int(np.percentile(paper_ys, 1)), int(np.percentile(paper_ys, 99))
+    else:
+        px0, py0, px1, py1 = 0, 0, w, h
 
-    # Search outer corner bands where the (10/200 mm, 10/287 mm) crosses live.
-    rx = max(40, int(w * 0.16))
-    ry = max(40, int(h * 0.12))
+    pw = max(100, px1 - px0)
+    ph = max(100, py1 - py0)
+    # Crosses sit at 4.76% from left/right and 3.37% from top/bottom of the A4 sheet.
+    # Search 18% x 13% corner windows of the detected sheet, safely outside letter cells.
+    rx = max(45, int(pw * 0.18))
+    ry = max(45, int(ph * 0.13))
     # Order MUST match CROSS_MM: bottom-left, bottom-right, top-left, top-right.
     quadrants = [
-        (0, rx, h - ry, h, (0.0, float(h))),
-        (w - rx, w, h - ry, h, (float(w), float(h))),
-        (0, rx, 0, ry, (0.0, 0.0)),
-        (w - rx, w, 0, ry, (float(w), 0.0)),
+        (max(0, px0), min(w, px0 + rx), max(0, py1 - ry), min(h, py1), (float(px0), float(py1))),
+        (max(0, px1 - rx), min(w, px1), max(0, py1 - ry), min(h, py1), (float(px1), float(py1))),
+        (max(0, px0), min(w, px0 + rx), max(0, py0), min(h, py0 + ry), (float(px0), float(py0))),
+        (max(0, px1 - rx), min(w, px1), max(0, py0), min(h, py0 + ry), (float(px1), float(py0))),
     ]
 
-    min_dim = max(6, int(w * 0.008))
-    max_dim = max(24, int(w * 0.06))
+    min_dim = max(5, int(pw * 0.005))
+    max_dim = max(30, int(pw * 0.07))
     centers: list[tuple[float, float]] = []
 
     for x1, x2, y1, y2, corner_ref in quadrants:
-        patch = dark[y1:y2, x1:x2]
-        parts = _components(patch)
+        if x2 <= x1 + 10 or y2 <= y1 + 10:
+            return None
+        sub_gray = gray_arr[y1:y2, x1:x2]
+        local_bg = float(np.percentile(sub_gray, 85))
+        dark = (local_bg - sub_gray) > max(26.0, local_bg * 0.18)
+        # Bridge 1px gaps in thin printed '+' arms on high-res photos.
+        bridged = np.array(
+            Image.fromarray((dark * 255).astype("uint8")).filter(ImageFilter.MaxFilter(3))
+        ) > 127
+        parts = _components(bridged)
         best_score = -1e9
         best_center: tuple[float, float] | None = None
 
         for pts in parts:
-            if len(pts) < 10:
+            if len(pts) < 8:
                 continue
             ys, xs = zip(*pts)
             min_y, max_y = min(ys), max(ys)
@@ -115,25 +132,26 @@ def _find_corner_crosses(gray_arr) -> list[tuple[float, float]] | None:
             if cw < min_dim or ch < min_dim or cw > max_dim or ch > max_dim:
                 continue
             aspect = cw / float(ch)
-            if aspect < 0.55 or aspect > 1.85:
+            if aspect < 0.45 or aspect > 2.2:
                 continue
-            # Ignore components touching the outer image border (desk/shadow edges).
             gx0, gx1 = min_x + x1, max_x + x1
             gy0, gy1 = min_y + y1, max_y + y1
             if gx0 <= 1 or gy0 <= 1 or gx1 >= w - 2 or gy1 >= h - 2:
                 continue
             fill_ratio = len(pts) / float(cw * ch)
-            if fill_ratio < 0.10 or fill_ratio > 0.65:
+            if fill_ratio < 0.04 or fill_ratio > 0.72:
                 continue
 
             cx = (min_x + max_x) * 0.5 + x1
             cy = (min_y + max_y) * 0.5 + y1
-            # Prefer components that look like a '+' (ink along center row/col) and sit near the corner.
-            sub = patch[min_y : max_y + 1, min_x : max_x + 1]
+            sub = bridged[min_y : max_y + 1, min_x : max_x + 1]
             mid_y, mid_x = ch // 2, cw // 2
-            arm_score = float(sub[max(0, mid_y - 1) : mid_y + 2, :].mean() + sub[:, max(0, mid_x - 1) : mid_x + 2].mean())
-            dist_norm = ((cx - corner_ref[0]) ** 2 + (cy - corner_ref[1]) ** 2) ** 0.5 / max(1.0, w)
-            score = arm_score * 2.0 - abs(1.0 - aspect) - dist_norm * 3.0
+            arm_score = float(
+                sub[max(0, mid_y - 1) : mid_y + 2, :].mean()
+                + sub[:, max(0, mid_x - 1) : mid_x + 2].mean()
+            )
+            dist_norm = ((cx - corner_ref[0]) ** 2 + (cy - corner_ref[1]) ** 2) ** 0.5 / max(1.0, pw)
+            score = arm_score * 2.0 - abs(1.0 - aspect) * 0.8 - dist_norm * 3.0
             if score > best_score:
                 best_score = score
                 best_center = (float(cx), float(cy))
