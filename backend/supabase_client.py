@@ -226,7 +226,9 @@ async def storage_download(bucket: str, path: str) -> bytes:
         headers=headers,
         timeout=30.0,
     )
-    if res.status_code == 404:
+    if res.status_code == 404 or (
+        res.status_code == 400 and ("not_found" in res.text or "Object not found" in res.text)
+    ):
         raise HTTPException(status_code=404, detail="Archivo no encontrado en almacenamiento.")
     if res.status_code >= 400:
         raise HTTPException(status_code=502, detail="Error al descargar archivo privado.")
