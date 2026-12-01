@@ -1,6 +1,7 @@
 """Isolated vector handwriting PDF generator based on user glyph libraries."""
 from dataclasses import dataclass
 import io
+import math
 import random
 from typing import Any
 import unicodedata
@@ -156,6 +157,28 @@ class VectorHandwritingWriter:
     def width(self, bits: list[tuple[Any, ...]]) -> float:
         return sum(b[4] for b in bits) + max(0, len(bits) - 1) * self.size * 0.018
 
+    @staticmethod
+    def _inset_loop(loop: list[list[float]], amount: float = 0.22) -> list[tuple[float, float]]:
+        n = len(loop)
+        if n < 3 or amount <= 0:
+            return [(pt[0], pt[1]) for pt in loop]
+        xs = [pt[0] for pt in loop]
+        ys = [pt[1] for pt in loop]
+        if max(xs) - min(xs) < 4.0 or max(ys) - min(ys) < 4.0:
+            return [(pt[0], pt[1]) for pt in loop]
+        out: list[tuple[float, float]] = []
+        for i in range(n):
+            px, py = loop[(i - 1) % n]
+            cx, cy = loop[i]
+            nx, ny = loop[(i + 1) % n]
+            dx, dy = nx - px, ny - py
+            ln = math.hypot(dx, dy)
+            if ln < 1e-6:
+                out.append((cx, cy))
+            else:
+                out.append((cx - (dy / ln) * amount, cy + (dx / ln) * amount))
+        return out
+
     def draw(self, bits: list[tuple[Any, ...]], x: float, baseline: float) -> None:
         r_col, g_col, b_col = self.ink_rgb
         for rec, paths, bb, scale, width, up in bits:
@@ -164,9 +187,10 @@ class VectorHandwritingWriter:
             if form_name not in self.forms:
                 c.beginForm(form_name, 0, 0, rec.get("width", 100), rec.get("height", 100))
                 p = c.beginPath()
-                for loop in paths:
-                    if len(loop) < 3:
+                for raw_loop in paths:
+                    if len(raw_loop) < 3:
                         continue
+                    loop = self._inset_loop(raw_loop, 0.22) if self.thin else raw_loop
                     cur = ((loop[-1][0] + loop[0][0]) / 2.0, (loop[-1][1] + loop[0][1]) / 2.0)
                     p.moveTo(*cur)
                     for j, pt in enumerate(loop):

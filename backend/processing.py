@@ -269,8 +269,11 @@ def _extract_glyph_from_crop(crop_rgb) -> tuple[dict[str, Any] | None, bytes | N
         ImageFilter.GaussianBlur(1.5)
     )
     normal = np.array(hi) > 90
-    subtle = Image.blend(hi, hi.filter(ImageFilter.MinFilter(3)), 0.35)
-    thin = np.array(subtle) > 95
+    subtle = Image.blend(hi, hi.filter(ImageFilter.MinFilter(5)), 0.55)
+    thin = np.array(subtle) > 105
+    if not thin.any():
+        subtle = Image.blend(hi, hi.filter(ImageFilter.MinFilter(3)), 0.35)
+        thin = np.array(subtle) > 95
     paths = _extract_contours(thin)
     paths_original = _extract_contours(normal)
     if not paths or not paths_original:
