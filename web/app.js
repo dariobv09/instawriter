@@ -432,6 +432,7 @@ function applyModelProfile(profile) {
 
   if (comb.margins_odd) margins.odd = { ...comb.margins_odd };
   if (comb.margins_even) margins.even = { ...comb.margins_even };
+  syncMarginInputs();
 
   state.sizePt = comb.size_pt || estSize || 15;
   if (comb.spacing_mm) state.spacingOverride = comb.spacing_mm;
@@ -607,6 +608,12 @@ function wordCount() {
   return $('text').value.trim().split(/\s+/).filter(Boolean).length;
 }
 $('text').oninput = () => {
+  const cleaned = $('text').value.replace(/[;—]/g, '');
+  if (cleaned !== $('text').value) {
+    const pos = $('text').selectionStart;
+    $('text').value = cleaned;
+    if (typeof pos === 'number') $('text').setSelectionRange(pos, pos);
+  }
   $('word-count').textContent = wordCount() + ' palabras';
   $('text-error').textContent = '';
   resizeEditor();
@@ -620,11 +627,42 @@ $('text-next').onclick = () => {
   go('format');
 };
 
+function syncMarginInputs() {
+  for (const s of ['odd', 'even']) {
+    for (const key of ['top', 'bottom', 'left', 'right']) {
+      const el = $(`margin-${s}-${key}`);
+      if (el) el.value = margins[s][key];
+    }
+  }
+}
+
+function readMargins() {
+  for (const s of ['odd', 'even']) {
+    for (const key of ['top', 'bottom', 'left', 'right']) {
+      const el = $(`margin-${s}-${key}`);
+      if (el) margins[s][key] = Number(el.value);
+    }
+  }
+}
+
+['odd', 'even'].forEach(s => {
+  for (const key of ['top', 'bottom', 'left', 'right']) {
+    const el = $(`margin-${s}-${key}`);
+    if (el) {
+      el.onfocus = () => {
+        side = s;
+        updatePreview();
+      };
+    }
+  }
+});
+
 function updatePreview() {
+  readMargins();
   const size = state.sizePt || 15;
   const gap = state.spacingOverride ?? 10;
   const p = $('paper-text'),
-    m = margins.odd,
+    m = margins[side],
     scale = $('paper-text').parentElement.clientWidth / 210;
   p.style.padding = `${m.top * scale}px ${m.right * scale}px ${m.bottom * scale}px ${m.left * scale}px`;
   p.style.fontSize = (size * 25.4) / 72 * scale + 'px';
@@ -637,6 +675,7 @@ function updatePreview() {
 $('format-form').oninput = updatePreview;
 $('format-form').onsubmit = async e => {
   e.preventDefault();
+  readMargins();
   if (!$('text').value.trim()) {
     $('format-error').textContent = 'Escribe un texto primero para generar tu PDF.';
     go('home');
@@ -765,6 +804,7 @@ $('confirm-delete').onclick = async () => {
   applyModelProfile(null);
   margins.odd = { top: 22, bottom: 10, left: 25, right: 10 };
   margins.even = { top: 22, bottom: 10, left: 10, right: 25 };
+  syncMarginInputs();
   $('delete-dialog').close();
   updateUserUI();
   go('login');

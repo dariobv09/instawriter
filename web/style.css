@@ -55,6 +55,7 @@ dialog{overflow-y:auto}
 .model-slot-info strong{display:block;font-weight:600;color:var(--fg)}
 .model-slot-info span{display:block;color:var(--soft);margin-top:2px}
 #model-active-note{margin:0 0 12px}
+.margin-group-title{margin:16px 0 4px;font-weight:600;color:var(--fg)}
 .progress-track{width:100%;height:6px;background:rgba(32,40,32,.12);border-radius:999px;overflow:hidden;margin-top:16px}
 .progress-bar{height:100%;width:0;background:var(--fg);transition:width .25s ease}
 .saved-docs{width:min(560px,100%);margin-top:42px;text-align:left;border-top:1px solid var(--line);padding-top:24px}
