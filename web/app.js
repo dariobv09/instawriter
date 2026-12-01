@@ -1,6 +1,5 @@
 'use strict';
 const $ = id => document.getElementById(id);
-const onboard = ['welcome', 'how', 'sheets', 'result'];
 const TOTAL_SHEETS = 7;
 let side = 'odd';
 const pendingFiles = new Array(TOTAL_SHEETS).fill(null);
@@ -101,7 +100,7 @@ function routeView() {
     route = 'sheets';
   }
   document.body.classList.toggle('login-page', route === 'login');
-  const screen = onboard.includes(route) ? 'onboarding' : route;
+  const screen = route;
   if (!$(screen)?.classList.contains('screen')) {
     go(state.user ? 'home' : 'login');
     return;
@@ -115,17 +114,16 @@ function routeView() {
     'InstaWriter · ' +
     ({
       login: 'Acceso',
+      welcome: 'Bienvenida',
+      how: 'Cómo funcionamos',
+      sheets: 'Fichas',
+      result: 'Tu letra lista',
       home: 'Tu espacio',
-      editor: 'Tu texto',
       format: 'Formato',
       download: 'Descarga',
       settings: 'Ajustes',
     }[route] || 'Tu letra');
-  if (onboard.includes(route)) {
-    requestAnimationFrame(() => $(route).scrollIntoView({ behavior: 'instant', block: 'start' }));
-  } else {
-    window.scrollTo(0, 0);
-  }
+  window.scrollTo(0, 0);
   if (route === 'home') requestAnimationFrame(resizeEditor);
   if (route === 'format') updatePreview();
   if (route === 'download' && state.lastDoc) {
@@ -275,7 +273,7 @@ $('welcome-next').onclick = async () => {
     return;
   }
   $('welcome-next').disabled = false;
-  $('how').scrollIntoView({ behavior: 'smooth' });
+  go('how');
 };
 
 // --- Plantilla y subida de 7 fichas ---
@@ -499,14 +497,9 @@ $('text').oninput = () => {
   $('text-error').textContent = '';
   resizeEditor();
 };
-$('example').onclick = () => {
-  $('text').value =
-    '1\n\nGalicia ten un clima oceánico, con temperaturas suaves e chuvias abundantes ao longo do ano.\n\nO mar suaviza as temperaturas da costa, mentres que no interior hai máis contraste entre o inverno e o verán.\n\n2\n\nNas Canarias as temperaturas son máis cálidas e as precipitacións son menores, aínda que varían segundo a altitude e a orientación das illas.';
-  $('text').oninput();
-};
 $('text-next').onclick = () => {
   if (!$('text').value.trim()) {
-    $('text-error').textContent = 'Escribe un texto o carga el ejemplo para continuar.';
+    $('text-error').textContent = 'Escribe un texto para continuar.';
     $('text').focus();
     return;
   }
@@ -558,7 +551,11 @@ $('format-form').oninput = updatePreview;
 $('format-form').onsubmit = async e => {
   e.preventDefault();
   readMargins();
-  if (!$('text').value.trim()) $('example').click();
+  if (!$('text').value.trim()) {
+    $('format-error').textContent = 'Escribe un texto primero para generar tu PDF.';
+    go('home');
+    return;
+  }
   $('format-error').textContent = '';
 
   if (!state.library || state.library.status !== 'ready') {
