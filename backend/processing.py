@@ -76,28 +76,71 @@ def _solve_homography(src_pts: list[tuple[float, float]], dst_pts: list[tuple[fl
 
 
 def _find_corner_crosses(gray_arr) -> list[tuple[float, float]] | None:
-    """Locate the four printed registration crosses near the sheet corners."""
+    """Locate the four printed '+' registration crosses near the A4 sheet corners."""
     import numpy as np
 
     h, w = gray_arr.shape
     bg = float(np.percentile(gray_arr, 75))
-    dark = (bg - gray_arr) > max(40.0, bg * 0.28)
+    dark = (bg - gray_arr) > max(35.0, bg * 0.25)
+
+    # Search outer corner bands where the (10/200 mm, 10/287 mm) crosses live.
+    rx = max(40, int(w * 0.16))
+    ry = max(40, int(h * 0.12))
+    # Order MUST match CROSS_MM: bottom-left, bottom-right, top-left, top-right.
     quadrants = [
-        (0, int(w * 0.25), int(h * 0.75), h),        # bottom-left (10, 10) mm
-        (int(w * 0.75), w, int(h * 0.75), h),        # bottom-right (200, 10) mm
-        (0, int(w * 0.25), 0, int(h * 0.25)),        # top-left (10, 287) mm
-        (int(w * 0.75), w, 0, int(h * 0.25)),        # top-right (200, 287) mm
+        (0, rx, h - ry, h, (0.0, float(h))),
+        (w - rx, w, h - ry, h, (float(w), float(h))),
+        (0, rx, 0, ry, (0.0, 0.0)),
+        (w - rx, w, 0, ry, (float(w), 0.0)),
     ]
+
+    min_dim = max(6, int(w * 0.008))
+    max_dim = max(24, int(w * 0.06))
     centers: list[tuple[float, float]] = []
-    for x1, x2, y1, y2 in quadrants:
+
+    for x1, x2, y1, y2, corner_ref in quadrants:
         patch = dark[y1:y2, x1:x2]
-        ys, xs = np.where(patch)
-        if len(xs) < 12:
+        parts = _components(patch)
+        best_score = -1e9
+        best_center: tuple[float, float] | None = None
+
+        for pts in parts:
+            if len(pts) < 10:
+                continue
+            ys, xs = zip(*pts)
+            min_y, max_y = min(ys), max(ys)
+            min_x, max_x = min(xs), max(xs)
+            cw = max_x - min_x + 1
+            ch = max_y - min_y + 1
+            if cw < min_dim or ch < min_dim or cw > max_dim or ch > max_dim:
+                continue
+            aspect = cw / float(ch)
+            if aspect < 0.55 or aspect > 1.85:
+                continue
+            # Ignore components touching the outer image border (desk/shadow edges).
+            gx0, gx1 = min_x + x1, max_x + x1
+            gy0, gy1 = min_y + y1, max_y + y1
+            if gx0 <= 1 or gy0 <= 1 or gx1 >= w - 2 or gy1 >= h - 2:
+                continue
+            fill_ratio = len(pts) / float(cw * ch)
+            if fill_ratio < 0.10 or fill_ratio > 0.65:
+                continue
+
+            cx = (min_x + max_x) * 0.5 + x1
+            cy = (min_y + max_y) * 0.5 + y1
+            # Prefer components that look like a '+' (ink along center row/col) and sit near the corner.
+            sub = patch[min_y : max_y + 1, min_x : max_x + 1]
+            mid_y, mid_x = ch // 2, cw // 2
+            arm_score = float(sub[max(0, mid_y - 1) : mid_y + 2, :].mean() + sub[:, max(0, mid_x - 1) : mid_x + 2].mean())
+            dist_norm = ((cx - corner_ref[0]) ** 2 + (cy - corner_ref[1]) ** 2) ** 0.5 / max(1.0, w)
+            score = arm_score * 2.0 - abs(1.0 - aspect) - dist_norm * 3.0
+            if score > best_score:
+                best_score = score
+                best_center = (float(cx), float(cy))
+
+        if best_center is None:
             return None
-        # Focus around the densest cross-shaped cluster near the outer corner.
-        cx = float(np.median(xs) + x1)
-        cy = float(np.median(ys) + y1)
-        centers.append((cx, cy))
+        centers.append(best_center)
     return centers
 
 
@@ -236,7 +279,18 @@ def _extract_glyph_from_crop(crop_rgb) -> tuple[dict[str, Any] | None, bytes | N
     bg = float(np.percentile(g, 75))
     contrast = bg - g
     mask = contrast > max(45.0, bg * 0.29)
-    parts = _components(mask)
+    raw_parts = _components(mask)
+    # Filter out straight printed cell borders or horizontal guide lines.
+    parts = []
+    for pts in raw_parts:
+        yy, xx = zip(*pts)
+        pw = max(xx) - min(xx) + 1
+        ph = max(yy) - min(yy) + 1
+        if pw > crop_rgb.width * 0.78 and ph <= 5:
+            continue
+        if ph > crop_rgb.height * 0.78 and pw <= 5:
+            continue
+        parts.append(pts)
     if not parts:
         return None, None
     my, _ = zip(*parts[0])
@@ -399,7 +453,8 @@ async def _process_single_sheet(
             continue
         area_red = glyph["reduccion_area"]
         ink_px = glyph["ink_pixels"]
-        doubtful = area_red < 0 or area_red >= 0.45 or ink_px < 18
+        aspect_bad = glyph["width"] > glyph["height"] * 4.5 and ch not in "-_=+"
+        doubtful = area_red < 0 or area_red >= 0.45 or ink_px < 18 or aspect_bad
         ident = f"f{sheet_num}-{ord(ch):04x}-{variant}"
         record = {
             "id": ident,
