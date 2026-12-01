@@ -346,20 +346,53 @@ def _extract_glyph_from_crop(crop_rgb) -> tuple[dict[str, Any] | None, bytes | N
     }, buf.getvalue()
 
 
-async def _review_crop_with_openai(expected_char: str, png_bytes: bytes) -> str:
-    """Ask OpenAI Vision to classify doubtful sample quality; never redraws glyphs."""
+async def _review_char_strip_with_openai(
+    expected_char: str,
+    variants: list[tuple[int, bytes]],
+) -> set[int] | None:
+    """Ask OpenAI Vision to inspect all extracted variants of one character and return valid indices."""
     api_key = get_openai_api_key()
-    if not api_key:
-        return "needs_review"
-    b64 = base64.b64encode(png_bytes).decode("ascii")
+    if not api_key or not variants:
+        return None
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        return None
+
+    cell_w, cell_h, pad = 64, 76, 6
+    cols = len(variants)
+    strip = Image.new("RGB", (cols * (cell_w + pad) + pad, cell_h + 24), (250, 249, 246))
+    draw = ImageDraw.Draw(strip)
+    idx_map: dict[int, int] = {}
+
+    for pos, (rec_idx, png_bytes) in enumerate(variants, start=1):
+        idx_map[pos] = rec_idx
+        x0 = pad + pos * (cell_w + pad) - (cell_w + pad)
+        draw.rectangle([x0, 2, x0 + cell_w - 1, cell_h + 1], outline=(200, 200, 200))
+        draw.text((x0 + 4, cell_h + 5), str(pos), fill=(40, 40, 40))
+        try:
+            with Image.open(io.BytesIO(png_bytes)) as im:
+                thumb = im.convert("RGB")
+                thumb.thumbnail((cell_w - 8, cell_h - 8), Image.Resampling.BILINEAR)
+                ox = x0 + (cell_w - thumb.width) // 2
+                oy = 2 + (cell_h - thumb.height) // 2
+                strip.paste(thumb, (ox, oy))
+        except Exception:
+            continue
+
+    buf = io.BytesIO()
+    strip.save(buf, format="PNG")
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
     payload = {
         "model": "gpt-4o-mini",
+        "response_format": {"type": "json_object"},
         "messages": [
             {
                 "role": "system",
                 "content": (
-                    "Eres un revisor estricto de calidad de muestras manuscritas. "
-                    "Responde SOLO con una palabra: accepted, needs_review o excluded."
+                    "Eres un revisor estricto de caligrafía manuscrita. "
+                    "Responde SOLO JSON válido con la clave 'valid' (lista de enteros)."
                 ),
             },
             {
@@ -368,34 +401,36 @@ async def _review_crop_with_openai(expected_char: str, png_bytes: bytes) -> str:
                     {
                         "type": "text",
                         "text": (
-                            f"El carácter esperado es '{expected_char}'. "
-                            "Si el recorte está limpio, completo y corresponde al carácter, responde accepted. "
-                            "Si es dudoso o cortado, responde needs_review. "
-                            "Si es una mancha, está vacío o es otro carácter distinto, responde excluded."
+                            f"Estas son {len(variants)} muestras numeradas (1..{len(variants)}) "
+                            f"extraídas para el carácter '{expected_char}'. "
+                            "Incluye en 'valid' SOLO los números de muestras que estén limpias, completas, "
+                            f"sin corridas de tinta, sin manchas ni líneas de casilla y que correspondan a '{expected_char}'. "
+                            "Ejemplo: {\"valid\": [1, 2, 4]}"
                         ),
                     },
                     {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
                 ],
             },
         ],
-        "max_tokens": 10,
+        "max_tokens": 80,
         "temperature": 0,
     }
     try:
-        async with httpx.AsyncClient(timeout=12.0) as client:
+        async with httpx.AsyncClient(timeout=15.0) as client:
             res = await client.post(
                 "https://api.openai.com/v1/chat/completions",
                 headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
                 json=payload,
             )
         if res.status_code != 200:
-            return "needs_review"
-        verdict = (
-            res.json()["choices"][0]["message"]["content"].strip().lower().rstrip(".")
-        )
-        return verdict if verdict in ("accepted", "needs_review", "excluded") else "needs_review"
+            return None
+        data = json.loads(res.json()["choices"][0]["message"]["content"])
+        valid_nums = data.get("valid")
+        if not isinstance(valid_nums, list):
+            return None
+        return {idx_map[int(n)] for n in valid_nums if isinstance(n, (int, float)) and int(n) in idx_map}
     except Exception:
-        return "needs_review"
+        return None
 
 
 async def _update_job(job_id: str, **fields: Any) -> None:
@@ -444,10 +479,12 @@ async def _process_single_sheet(
     boxes = glyph_boxes.get(sheet_num, [])
     sheet_records: list[dict[str, Any]] = []
     sheet_rows: list[dict[str, Any]] = []
-    pending_reviews: list[tuple[int, str, bytes]] = []
+    char_groups: dict[str, list[tuple[int, bytes]]] = {}
 
     for ch, variant, px_box in boxes:
-        crop = warped.crop(px_box)
+        x0, y0, x1, y1 = px_box
+        inner_box = (x0 + 2, y0 + 2, max(x0 + 3, x1 - 2), max(y0 + 3, y1 - 2))
+        crop = warped.crop(inner_box)
         glyph, png_bytes = _extract_glyph_from_crop(crop)
         if glyph is None or png_bytes is None:
             continue
@@ -488,21 +525,24 @@ async def _process_single_sheet(
                 "quality_status": "needs_review" if doubtful else "accepted",
             }
         )
-        if doubtful and len(pending_reviews) < 15:
-            pending_reviews.append((rec_idx, ch, png_bytes))
+        if not aspect_bad:
+            char_groups.setdefault(ch, []).append((rec_idx, png_bytes))
 
-    if pending_reviews:
-        sem = asyncio.Semaphore(5)
+    if char_groups:
+        sem = asyncio.Semaphore(6)
 
-        async def _run_review(item: tuple[int, str, bytes]) -> tuple[int, str]:
-            idx_r, ch_r, png_r = item
+        async def _run_char_review(ch_key: str, group: list[tuple[int, bytes]]) -> tuple[list[tuple[int, bytes]], set[int] | None]:
             async with sem:
-                return idx_r, await _review_crop_with_openai(ch_r, png_r)
+                return group, await _review_char_strip_with_openai(ch_key, group)
 
-        verdicts = await asyncio.gather(*(_run_review(it) for it in pending_reviews))
-        for idx_r, verdict in verdicts:
-            sheet_records[idx_r]["habilitada"] = verdict == "accepted"
-            sheet_rows[idx_r]["quality_status"] = verdict
+        char_verdicts = await asyncio.gather(*(_run_char_review(k, v) for k, v in char_groups.items()))
+        for group, valid_set in char_verdicts:
+            if valid_set is None:
+                continue
+            for rec_idx, _ in group:
+                is_ok = rec_idx in valid_set
+                sheet_records[rec_idx]["habilitada"] = is_ok
+                sheet_rows[rec_idx]["quality_status"] = "accepted" if is_ok else "excluded"
 
     sheet_ok = len(sheet_records) > 0 or sheet_num not in glyph_boxes
     note = None if sheet_ok else "No se pudieron extraer muestras legibles de esta ficha. Repítela con buena luz."
