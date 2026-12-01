@@ -1,11 +1,14 @@
 """Validated sample sheet uploads and signed private previews."""
 import io
+import json
+from typing import Any, Literal
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 
 from backend import supabase_client as sb
 from backend.auth import AuthenticatedUser, get_current_user
 from backend.config import MAX_SHEET_BYTES, MAX_SHEET_NUMBER, MIN_SHEET_NUMBER
 from backend.libraries import require_owned_library
+from backend.model_analyzer import analyze_a4_notebook_page
 
 router = APIRouter(prefix="/api/libraries", tags=["sheets"])
 
@@ -128,3 +131,96 @@ async def get_sheet_preview_url(
         raise HTTPException(status_code=404, detail="Ficha no encontrada.")
     signed_url = await sb.storage_create_signed_url("samples", sheets[0]["storage_path"], expires_in=300)
     return {"url": signed_url, "expires_in": 300}
+
+
+def _model_profile_path(user_id: str, library_id: str) -> str:
+    return f"{user_id}/{library_id}/notebook_profile.json"
+
+
+async def load_model_profile(user_id: str, library_id: str) -> dict[str, Any] | None:
+    try:
+        raw = await sb.storage_download("libraries", _model_profile_path(user_id, library_id))
+        return json.loads(raw.decode("utf-8"))
+    except HTTPException as exc:
+        if exc.status_code == 404:
+            return None
+        raise
+    except Exception:
+        return None
+
+
+def _mirror_margins(m: dict[str, float]) -> dict[str, float]:
+    return {
+        "top": m["top"],
+        "bottom": m["bottom"],
+        "left": m["right"],
+        "right": m["left"],
+    }
+
+
+def _combine_model_profile(profile: dict[str, Any]) -> dict[str, Any]:
+    odd = profile.get("odd")
+    even = profile.get("even")
+    sides = [s for s in (odd, even) if isinstance(s, dict)]
+    if not sides:
+        return profile
+    margins_odd = odd["margins"] if odd else _mirror_margins(even["margins"])
+    margins_even = even["margins"] if even else _mirror_margins(odd["margins"])
+    spacing = round(sum(s["spacing_mm"] for s in sides) / len(sides) * 2.0) / 2.0
+    size_pt = round(sum(s["size_pt"] for s in sides) / len(sides), 1)
+    word_factor = round(sum(s["word_spacing_factor"] for s in sides) / len(sides), 2)
+    letter_factor = round(sum(s["letter_spacing_factor"] for s in sides) / len(sides), 2)
+    profile["combined"] = {
+        "margins_odd": margins_odd,
+        "margins_even": margins_even,
+        "spacing_mm": spacing,
+        "size_pt": size_pt,
+        "word_spacing_factor": word_factor,
+        "letter_spacing_factor": letter_factor,
+    }
+    return profile
+
+
+@router.get("/{library_id}/model-sheets")
+async def get_model_sheets(
+    library_id: str,
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    lib = await require_owned_library(library_id, user)
+    profile = await load_model_profile(user.id, lib["id"])
+    return {"model_profile": profile}
+
+
+@router.post("/{library_id}/model-sheets", status_code=201)
+async def upload_model_sheet(
+    library_id: str,
+    side: Literal["odd", "even"] = Form(...),
+    file: UploadFile = File(...),
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    lib = await require_owned_library(library_id, user)
+    raw = await file.read(MAX_SHEET_BYTES + 1)
+    if not raw:
+        raise HTTPException(status_code=400, detail="El archivo de la carilla está vacío.")
+    if len(raw) > MAX_SHEET_BYTES:
+        raise HTTPException(status_code=413, detail="Cada carilla debe pesar como máximo 15 MB.")
+
+    mime, ext = sniff_image_type(raw)
+    analysis = analyze_a4_notebook_page(raw)
+
+    img_path = f"{user.id}/{lib['id']}/model-{side}.{ext}"
+    await sb.storage_upload("samples", img_path, raw, mime, upsert=True)
+    analysis["storage_path"] = img_path
+
+    profile = await load_model_profile(user.id, lib["id"]) or {}
+    profile[side] = analysis
+    _combine_model_profile(profile)
+
+    await sb.storage_upload(
+        "libraries",
+        _model_profile_path(user.id, lib["id"]),
+        json.dumps(profile, ensure_ascii=False).encode("utf-8"),
+        "application/json",
+        upsert=True,
+    )
+    return {"side": side, "analysis": analysis, "model_profile": profile}

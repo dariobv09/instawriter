@@ -31,6 +31,8 @@ class DocumentOptions:
     margins_even: MarginSettings = MarginSettings(22.0, 10.0, 10.0, 25.0)
     seed: int = 24
     thin: bool = True
+    word_spacing_factor: float = 1.0
+    letter_spacing_factor: float = 1.0
 
 
 class VectorHandwritingWriter:
@@ -39,6 +41,7 @@ class VectorHandwritingWriter:
         self.size = options.size_pt
         self.xh = self.size * 0.54
         self.thin = options.thin
+        self.letter_gap = self.size * 0.018 * options.letter_spacing_factor
         self.rng = random.Random(options.seed)
         self.queues: dict[str, list[dict[str, Any]]] = {}
         self.previous: dict[str, str] = {}
@@ -155,7 +158,7 @@ class VectorHandwritingWriter:
         return bits
 
     def width(self, bits: list[tuple[Any, ...]]) -> float:
-        return sum(b[4] for b in bits) + max(0, len(bits) - 1) * self.size * 0.018
+        return sum(b[4] for b in bits) + max(0, len(bits) - 1) * self.letter_gap
 
     @staticmethod
     def _inset_loop(loop: list[list[float]], amount: float = 0.22) -> list[tuple[float, float]]:
@@ -216,7 +219,7 @@ class VectorHandwritingWriter:
             c.translate(-bb[0], -bb[1])
             c.doForm(form_name)
             c.restoreState()
-            x += width + self.size * 0.018
+            x += width + self.letter_gap
 
 
 def _parse_blocks(raw_text: str) -> list[tuple[str, str]]:
@@ -287,7 +290,7 @@ def render_handwriting_pdf(
     c.setAuthor("InstaWriter")
     writer = VectorHandwritingWriter(c, records, options)
     page_w, page_h = A4
-    word_space = options.size_pt / 3.0
+    word_space = (options.size_pt / 3.0) * options.word_spacing_factor
 
     # Pre-shape all words once to surface any missing characters before drawing.
     missing_all: set[str] = set()

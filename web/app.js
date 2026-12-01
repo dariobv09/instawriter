@@ -3,12 +3,17 @@ const $ = id => document.getElementById(id);
 const TOTAL_SHEETS = 7;
 let side = 'odd';
 const pendingFiles = new Array(TOTAL_SHEETS).fill(null);
+const pendingModel = { odd: null, even: null };
 let authMode = 'login';
 const state = {
   user: null,
   profile: null,
   library: null,
   sheets: [],
+  modelProfile: null,
+  spacingOverride: null,
+  wordSpacingFactor: 1.0,
+  letterSpacingFactor: 1.0,
   documents: [],
   lastDoc: null,
 };
@@ -162,7 +167,10 @@ async function loadLibraries() {
       const detail = await api(`/api/libraries/${state.library.id}`);
       state.library = detail.library;
       state.sheets = detail.sheets || [];
+      applyModelProfile(detail.model_profile || null);
     } catch (_) {}
+  } else {
+    applyModelProfile(null);
   }
   renderSheetSlots();
   await loadDocuments();
@@ -380,6 +388,103 @@ $('photos').onchange = () => {
   renderSheetSlots();
 };
 
+function applyModelProfile(profile) {
+  state.modelProfile = profile || null;
+  const oddEl = $('model-odd-status');
+  const evenEl = $('model-even-status');
+  const noteEl = $('model-active-note');
+
+  const formatSide = info => {
+    const m = info.margins;
+    return `A4 analizada · márgenes ${m.top}/${m.bottom}/${m.left}/${m.right} mm · interlineado ${info.spacing_mm} mm`;
+  };
+  if (oddEl) {
+    oddEl.textContent = pendingModel.odd
+      ? `Seleccionada: ${pendingModel.odd.name} (pendiente de enviar)`
+      : profile?.odd
+        ? formatSide(profile.odd)
+        : 'Sin archivo · obligatorio A4';
+  }
+  if (evenEl) {
+    evenEl.textContent = pendingModel.even
+      ? `Seleccionada: ${pendingModel.even.name} (pendiente de enviar)`
+      : profile?.even
+        ? formatSide(profile.even)
+        : 'Sin archivo · obligatorio A4';
+  }
+
+  const comb = profile?.combined;
+  if (!comb) {
+    state.spacingOverride = null;
+    state.wordSpacingFactor = 1.0;
+    state.letterSpacingFactor = 1.0;
+    if (noteEl) noteEl.hidden = true;
+    return;
+  }
+
+  if (comb.margins_odd) margins.odd = { ...comb.margins_odd };
+  if (comb.margins_even) margins.even = { ...comb.margins_even };
+  setMarginSide(side);
+
+  if (comb.size_pt) {
+    const clampedSize = Math.min(20, Math.max(10, Math.round(comb.size_pt)));
+    $('size').value = String(clampedSize);
+    $('size-label').textContent = clampedSize + ' pt';
+  }
+  if (comb.spacing_mm) {
+    state.spacingOverride = comb.spacing_mm;
+    const nearest = [5, 10, 15].reduce((a, b) =>
+      Math.abs(b - comb.spacing_mm) < Math.abs(a - comb.spacing_mm) ? b : a
+    );
+    const radio = document.querySelector(`[name=spacing][value="${nearest}"]`);
+    if (radio) radio.checked = true;
+  }
+  state.wordSpacingFactor = comb.word_spacing_factor || 1.0;
+  state.letterSpacingFactor = comb.letter_spacing_factor || 1.0;
+
+  if (noteEl) {
+    noteEl.hidden = false;
+    noteEl.textContent =
+      `Pautas calculadas de tu libreta A4: interlineado ${comb.spacing_mm} mm, ` +
+      `espacio palabras ×${state.wordSpacingFactor}, letras ×${state.letterSpacingFactor}.`;
+  }
+  if (!$('format').hidden) updatePreview();
+}
+
+['odd', 'even'].forEach(modelSide => {
+  const input = $('model-' + modelSide);
+  if (!input) return;
+  input.onchange = () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    const err = validateSheetFile(file);
+    if (err) {
+      toast(`${file.name}: ${err}`);
+      input.value = '';
+      return;
+    }
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const ratio = img.naturalHeight / Math.max(1, img.naturalWidth);
+      if (ratio < 1.22 || ratio > 1.62) {
+        toast('La carilla modelo debe ser una hoja A4 en vertical (proporción 210 × 297 mm).');
+        input.value = '';
+        return;
+      }
+      pendingModel[modelSide] = file;
+      applyModelProfile(state.modelProfile);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      toast('No se pudo leer la imagen seleccionada.');
+      input.value = '';
+    };
+    img.src = url;
+  };
+});
+
 function result(issue, message) {
   $('result-mark').textContent = issue ? '!' : '✓';
   $('result-title').textContent = issue ? 'Vamos a revisar tus fichas.' : 'Tu letra, lista para empezar.';
@@ -447,6 +552,18 @@ $('send-sheets').onclick = async () => {
       const pct = 45 + Math.round(((i + 1) / Math.max(1, toProcess.length)) * 45);
       setSheetsProgress(pct, `Procesando página ${n} (${i + 1}/${toProcess.length})…`);
       await api(`/api/libraries/${libId}/process-sheet/${n}`, { method: 'POST' });
+    }
+
+    const modelUploads = ['odd', 'even'].filter(s => pendingModel[s]);
+    for (let i = 0; i < modelUploads.length; i++) {
+      const s = modelUploads[i];
+      setSheetsProgress(90 + i * 2, `Analizando carilla modelo ${s === 'odd' ? 'impar' : 'par'} (A4)…`);
+      const form = new FormData();
+      form.append('side', s);
+      form.append('file', pendingModel[s]);
+      const modelRes = await api(`/api/libraries/${libId}/model-sheets`, { method: 'POST', body: form });
+      pendingModel[s] = null;
+      applyModelProfile(modelRes.model_profile || null);
     }
 
     setSheetsProgress(95, 'Finalizando biblioteca…');
@@ -534,7 +651,7 @@ document.querySelectorAll('[data-side]').forEach(
 function updatePreview() {
   readMargins();
   const size = Number($('size').value);
-  const gap = Number(document.querySelector('[name=spacing]:checked').value);
+  const gap = state.spacingOverride ?? Number(document.querySelector('[name=spacing]:checked').value);
   $('size-label').textContent = size + ' pt';
   const p = $('paper-text'),
     m = margins[side],
@@ -547,6 +664,13 @@ function updatePreview() {
     $('text').value || 'Tu letra empieza aquí.\n\nEsta vista te ayuda a imaginar la distribución de tu documento.';
 }
 
+document.querySelectorAll('[name=spacing]').forEach(
+  r =>
+    (r.onchange = () => {
+      state.spacingOverride = null;
+      updatePreview();
+    })
+);
 $('format-form').oninput = updatePreview;
 $('format-form').onsubmit = async e => {
   e.preventDefault();
@@ -574,7 +698,9 @@ $('format-form').onsubmit = async e => {
         text: $('text').value.trim(),
         size_pt: Number($('size').value),
         ink: document.querySelector('[name=ink]:checked').value,
-        spacing_mm: Number(document.querySelector('[name=spacing]:checked').value),
+        spacing_mm: state.spacingOverride ?? Number(document.querySelector('[name=spacing]:checked').value),
+        word_spacing_factor: state.wordSpacingFactor,
+        letter_spacing_factor: state.letterSpacingFactor,
         margins_odd: margins.odd,
         margins_even: margins.even,
       },
@@ -614,9 +740,16 @@ $('logout-btn').onclick = async () => {
   state.profile = null;
   state.library = null;
   state.sheets = [];
+  state.modelProfile = null;
+  state.spacingOverride = null;
+  state.wordSpacingFactor = 1.0;
+  state.letterSpacingFactor = 1.0;
   state.documents = [];
   state.lastDoc = null;
   pendingFiles.fill(null);
+  pendingModel.odd = null;
+  pendingModel.even = null;
+  applyModelProfile(null);
   renderSheetSlots();
   renderSavedDocuments();
   updateUserUI();

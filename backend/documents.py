@@ -33,7 +33,9 @@ class GenerateDocumentPayload(BaseModel):
     text: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
     size_pt: float = Field(default=15, ge=10, le=20)
     ink: Literal["black", "blue"] = "black"
-    spacing_mm: Literal[5, 10, 15] = 10
+    spacing_mm: float = Field(default=10, ge=4, le=25)
+    word_spacing_factor: float = Field(default=1.0, ge=0.5, le=2.5)
+    letter_spacing_factor: float = Field(default=1.0, ge=0.5, le=2.5)
     margins_odd: MarginsPayload = Field(
         default_factory=lambda: MarginsPayload(top=22, bottom=10, left=25, right=10)
     )
@@ -71,6 +73,8 @@ async def generate_document(
         "size_pt": payload.size_pt,
         "ink": payload.ink,
         "spacing_mm": payload.spacing_mm,
+        "word_spacing_factor": payload.word_spacing_factor,
+        "letter_spacing_factor": payload.letter_spacing_factor,
         "margins_odd": payload.margins_odd.model_dump(),
         "margins_even": payload.margins_even.model_dump(),
         "seed": payload.seed,
@@ -97,6 +101,8 @@ async def generate_document(
         margins_odd=MarginSettings(**payload.margins_odd.model_dump()),
         margins_even=MarginSettings(**payload.margins_even.model_dump()),
         seed=payload.seed,
+        word_spacing_factor=payload.word_spacing_factor,
+        letter_spacing_factor=payload.letter_spacing_factor,
     )
     try:
         pdf_bytes, page_count = render_handwriting_pdf(

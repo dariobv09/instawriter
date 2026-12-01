@@ -134,11 +134,15 @@ async def get_library_detail(
         st = row.get("quality_status")
         if st in counts:
             counts[st] += 1
+    from backend.sheets import load_model_profile
+
+    model_profile = await load_model_profile(user.id, lib["id"])
     return {
         "library": lib,
         "sheets": sheets or [],
         "jobs": jobs or [],
         "sample_summary": {"total": sum(counts.values()), **counts},
+        "model_profile": model_profile,
     }
 
 
