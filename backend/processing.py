@@ -346,42 +346,52 @@ def _extract_glyph_from_crop(crop_rgb) -> tuple[dict[str, Any] | None, bytes | N
     }, buf.getvalue()
 
 
-async def _review_char_strip_with_openai(
-    expected_char: str,
-    variants: list[tuple[int, bytes]],
-) -> set[int] | None:
-    """Ask OpenAI Vision to inspect all extracted variants of one character and return valid indices."""
+async def _review_char_batch_with_openai(
+    batch: list[tuple[str, list[tuple[int, bytes]]]],
+) -> dict[str, set[int]]:
+    """Review up to ~10 characters in a single compact Vision call to minimize API credits."""
     api_key = get_openai_api_key()
-    if not api_key or not variants:
-        return None
+    if not api_key or not batch:
+        return {}
     try:
         from PIL import Image, ImageDraw
     except ImportError:
-        return None
+        return {}
 
-    cell_w, cell_h, pad = 64, 76, 6
-    cols = len(variants)
-    strip = Image.new("RGB", (cols * (cell_w + pad) + pad, cell_h + 24), (250, 249, 246))
-    draw = ImageDraw.Draw(strip)
-    idx_map: dict[int, int] = {}
+    cell_w, cell_h, pad, label_w = 42, 50, 4, 34
+    max_cols = max(len(vars_) for _, vars_ in batch)
+    row_h = cell_h + 16
+    img_w = label_w + max_cols * (cell_w + pad) + pad
+    img_h = len(batch) * row_h + pad
+    grid = Image.new("RGB", (img_w, img_h), (250, 249, 246))
+    draw = ImageDraw.Draw(grid)
 
-    for pos, (rec_idx, png_bytes) in enumerate(variants, start=1):
-        idx_map[pos] = rec_idx
-        x0 = pad + pos * (cell_w + pad) - (cell_w + pad)
-        draw.rectangle([x0, 2, x0 + cell_w - 1, cell_h + 1], outline=(200, 200, 200))
-        draw.text((x0 + 4, cell_h + 5), str(pos), fill=(40, 40, 40))
-        try:
-            with Image.open(io.BytesIO(png_bytes)) as im:
-                thumb = im.convert("RGB")
-                thumb.thumbnail((cell_w - 8, cell_h - 8), Image.Resampling.BILINEAR)
-                ox = x0 + (cell_w - thumb.width) // 2
-                oy = 2 + (cell_h - thumb.height) // 2
-                strip.paste(thumb, (ox, oy))
-        except Exception:
-            continue
+    idx_maps: dict[str, dict[int, int]] = {}
+    row_labels: list[str] = []
+
+    for r_idx, (ch, variants) in enumerate(batch):
+        y0 = pad + r_idx * row_h
+        draw.text((4, y0 + cell_h // 2 - 6), f"{ch}:", fill=(20, 20, 20))
+        row_labels.append(f"'{ch}'(1..{len(variants)})")
+        idx_map: dict[int, int] = {}
+        for pos, (rec_idx, png_bytes) in enumerate(variants, start=1):
+            idx_map[pos] = rec_idx
+            x0 = label_w + (pos - 1) * (cell_w + pad)
+            draw.rectangle([x0, y0, x0 + cell_w - 1, y0 + cell_h - 1], outline=(210, 210, 210))
+            draw.text((x0 + 2, y0 + cell_h + 1), str(pos), fill=(60, 60, 60))
+            try:
+                with Image.open(io.BytesIO(png_bytes)) as im:
+                    thumb = im.convert("RGB")
+                    thumb.thumbnail((cell_w - 6, cell_h - 6), Image.Resampling.BILINEAR)
+                    ox = x0 + (cell_w - thumb.width) // 2
+                    oy = y0 + (cell_h - thumb.height) // 2
+                    grid.paste(thumb, (ox, oy))
+            except Exception:
+                continue
+        idx_maps[ch] = idx_map
 
     buf = io.BytesIO()
-    strip.save(buf, format="PNG")
+    grid.save(buf, format="PNG", optimize=True)
     b64 = base64.b64encode(buf.getvalue()).decode("ascii")
 
     payload = {
@@ -391,8 +401,8 @@ async def _review_char_strip_with_openai(
             {
                 "role": "system",
                 "content": (
-                    "Eres un revisor estricto de caligrafía manuscrita. "
-                    "Responde SOLO JSON válido con la clave 'valid' (lista de enteros)."
+                    "Revisor estricto de caligrafía. Responde SOLO JSON con 'results': "
+                    "mapa de cada carácter a la lista de números válidos."
                 ),
             },
             {
@@ -401,36 +411,40 @@ async def _review_char_strip_with_openai(
                     {
                         "type": "text",
                         "text": (
-                            f"Estas son {len(variants)} muestras numeradas (1..{len(variants)}) "
-                            f"extraídas para el carácter '{expected_char}'. "
-                            "Incluye en 'valid' SOLO los números de muestras que estén limpias, completas, "
-                            f"sin corridas de tinta, sin manchas ni líneas de casilla y que correspondan a '{expected_char}'. "
-                            "Ejemplo: {\"valid\": [1, 2, 4]}"
+                            "Filas: " + ", ".join(row_labels) + ". "
+                            "Para cada carácter incluye SOLO los números limpios y completos, "
+                            "sin corridas de tinta, manchas ni líneas de casilla. "
+                            "Formato: {\"results\": {\"a\": [1, 2], ...}}"
                         ),
                     },
-                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}", "detail": "auto"}},
                 ],
             },
         ],
-        "max_tokens": 80,
+        "max_tokens": 260,
         "temperature": 0,
     }
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(timeout=18.0) as client:
             res = await client.post(
                 "https://api.openai.com/v1/chat/completions",
                 headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
                 json=payload,
             )
         if res.status_code != 200:
-            return None
+            return {}
         data = json.loads(res.json()["choices"][0]["message"]["content"])
-        valid_nums = data.get("valid")
-        if not isinstance(valid_nums, list):
-            return None
-        return {idx_map[int(n)] for n in valid_nums if isinstance(n, (int, float)) and int(n) in idx_map}
+        results = data.get("results")
+        if not isinstance(results, dict):
+            return {}
+        out: dict[str, set[int]] = {}
+        for ch, idx_map in idx_maps.items():
+            nums = results.get(ch)
+            if isinstance(nums, list):
+                out[ch] = {idx_map[int(n)] for n in nums if isinstance(n, (int, float)) and int(n) in idx_map}
+        return out
     except Exception:
-        return None
+        return {}
 
 
 async def _update_job(job_id: str, **fields: Any) -> None:
@@ -529,16 +543,23 @@ async def _process_single_sheet(
             char_groups.setdefault(ch, []).append((rec_idx, png_bytes))
 
     if char_groups:
-        sem = asyncio.Semaphore(6)
+        items = list(char_groups.items())
+        batches = [items[i : i + 10] for i in range(0, len(items), 10)]
+        sem = asyncio.Semaphore(3)
 
-        async def _run_char_review(ch_key: str, group: list[tuple[int, bytes]]) -> tuple[list[tuple[int, bytes]], set[int] | None]:
+        async def _run_batch(batch: list[tuple[str, list[tuple[int, bytes]]]]) -> dict[str, set[int]]:
             async with sem:
-                return group, await _review_char_strip_with_openai(ch_key, group)
+                return await _review_char_batch_with_openai(batch)
 
-        char_verdicts = await asyncio.gather(*(_run_char_review(k, v) for k, v in char_groups.items()))
-        for group, valid_set in char_verdicts:
-            if valid_set is None:
+        batch_results = await asyncio.gather(*(_run_batch(b) for b in batches))
+        merged_valid: dict[str, set[int]] = {}
+        for res_map in batch_results:
+            merged_valid.update(res_map)
+
+        for ch_key, group in items:
+            if ch_key not in merged_valid:
                 continue
+            valid_set = merged_valid[ch_key]
             for rec_idx, _ in group:
                 is_ok = rec_idx in valid_set
                 sheet_records[rec_idx]["habilitada"] = is_ok
