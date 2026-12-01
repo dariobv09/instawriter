@@ -11,6 +11,7 @@ const state = {
   library: null,
   sheets: [],
   modelProfile: null,
+  sizePt: 15,
   spacingOverride: null,
   wordSpacingFactor: 1.0,
   letterSpacingFactor: 1.0,
@@ -414,39 +415,34 @@ function applyModelProfile(profile) {
   }
 
   const comb = profile?.combined;
+  const estSize = profile?.estimated_size_pt;
   if (!comb) {
+    state.sizePt = estSize || 15;
     state.spacingOverride = null;
     state.wordSpacingFactor = 1.0;
     state.letterSpacingFactor = 1.0;
-    if (noteEl) noteEl.hidden = true;
+    if (noteEl) {
+      noteEl.hidden = !estSize;
+      if (estSize) {
+        noteEl.textContent = `Tamaño natural detectado en tus fichas: ${estSize} pt (puedes subir carillas A4 para ajustar también márgenes e interlineado).`;
+      }
+    }
     return;
   }
 
   if (comb.margins_odd) margins.odd = { ...comb.margins_odd };
   if (comb.margins_even) margins.even = { ...comb.margins_even };
-  setMarginSide(side);
 
-  if (comb.size_pt) {
-    const clampedSize = Math.min(20, Math.max(10, Math.round(comb.size_pt)));
-    $('size').value = String(clampedSize);
-    $('size-label').textContent = clampedSize + ' pt';
-  }
-  if (comb.spacing_mm) {
-    state.spacingOverride = comb.spacing_mm;
-    const nearest = [5, 10, 15].reduce((a, b) =>
-      Math.abs(b - comb.spacing_mm) < Math.abs(a - comb.spacing_mm) ? b : a
-    );
-    const radio = document.querySelector(`[name=spacing][value="${nearest}"]`);
-    if (radio) radio.checked = true;
-  }
+  state.sizePt = comb.size_pt || estSize || 15;
+  if (comb.spacing_mm) state.spacingOverride = comb.spacing_mm;
   state.wordSpacingFactor = comb.word_spacing_factor || 1.0;
   state.letterSpacingFactor = comb.letter_spacing_factor || 1.0;
 
   if (noteEl) {
     noteEl.hidden = false;
     noteEl.textContent =
-      `Pautas calculadas de tu libreta A4: interlineado ${comb.spacing_mm} mm, ` +
-      `espacio palabras ×${state.wordSpacingFactor}, letras ×${state.letterSpacingFactor}.`;
+      `Medidas automáticas de tu libreta A4: ${state.sizePt} pt · interlineado ${comb.spacing_mm} mm · ` +
+      `palabras ×${state.wordSpacingFactor} · letras ×${state.letterSpacingFactor}.`;
   }
   if (!$('format').hidden) updatePreview();
 }
@@ -570,6 +566,7 @@ $('send-sheets').onclick = async () => {
     const detail = await api(`/api/libraries/${libId}/finalize`, { method: 'POST' });
     state.library = detail.library;
     state.sheets = detail.sheets || [];
+    if (detail.model_profile) applyModelProfile(detail.model_profile);
     renderSheetSlots();
     updateUserUI();
     setSheetsProgress(100, detail.library.status === 'ready' ? 'Biblioteca completada.' : 'Revisión necesaria en algunas fichas.');
@@ -623,38 +620,11 @@ $('text-next').onclick = () => {
   go('format');
 };
 
-function readMargins() {
-  for (const key of ['top', 'bottom', 'left', 'right']) {
-    margins[side][key] = Number($('margin-' + key).value);
-  }
-}
-
-function setMarginSide(nextSide) {
-  side = nextSide;
-  document.querySelectorAll('[data-side]').forEach(t => {
-    const active = t.dataset.side === side;
-    t.classList.toggle('active', active);
-    t.setAttribute('aria-pressed', String(active));
-  });
-  for (const key in margins[side]) $('margin-' + key).value = margins[side][key];
-}
-
-document.querySelectorAll('[data-side]').forEach(
-  b =>
-    (b.onclick = () => {
-      readMargins();
-      setMarginSide(b.dataset.side);
-      updatePreview();
-    })
-);
-
 function updatePreview() {
-  readMargins();
-  const size = Number($('size').value);
-  const gap = state.spacingOverride ?? Number(document.querySelector('[name=spacing]:checked').value);
-  $('size-label').textContent = size + ' pt';
+  const size = state.sizePt || 15;
+  const gap = state.spacingOverride ?? 10;
   const p = $('paper-text'),
-    m = margins[side],
+    m = margins.odd,
     scale = $('paper-text').parentElement.clientWidth / 210;
   p.style.padding = `${m.top * scale}px ${m.right * scale}px ${m.bottom * scale}px ${m.left * scale}px`;
   p.style.fontSize = (size * 25.4) / 72 * scale + 'px';
@@ -664,17 +634,9 @@ function updatePreview() {
     $('text').value || 'Tu letra empieza aquí.\n\nEsta vista te ayuda a imaginar la distribución de tu documento.';
 }
 
-document.querySelectorAll('[name=spacing]').forEach(
-  r =>
-    (r.onchange = () => {
-      state.spacingOverride = null;
-      updatePreview();
-    })
-);
 $('format-form').oninput = updatePreview;
 $('format-form').onsubmit = async e => {
   e.preventDefault();
-  readMargins();
   if (!$('text').value.trim()) {
     $('format-error').textContent = 'Escribe un texto primero para generar tu PDF.';
     go('home');
@@ -696,9 +658,9 @@ $('format-form').onsubmit = async e => {
         library_id: state.library.id,
         title: docTitle,
         text: $('text').value.trim(),
-        size_pt: Number($('size').value),
+        size_pt: state.sizePt || 15,
         ink: document.querySelector('[name=ink]:checked').value,
-        spacing_mm: state.spacingOverride ?? Number(document.querySelector('[name=spacing]:checked').value),
+        spacing_mm: state.spacingOverride ?? 10,
         word_spacing_factor: state.wordSpacingFactor,
         letter_spacing_factor: state.letterSpacingFactor,
         margins_odd: margins.odd,
@@ -797,9 +759,12 @@ $('confirm-delete').onclick = async () => {
   $('password').value = '';
   $('consent').checked = false;
   $('format-form').reset();
+  state.sizePt = 15;
+  pendingModel.odd = null;
+  pendingModel.even = null;
+  applyModelProfile(null);
   margins.odd = { top: 22, bottom: 10, left: 25, right: 10 };
   margins.even = { top: 22, bottom: 10, left: 10, right: 25 };
-  setMarginSide('odd');
   $('delete-dialog').close();
   updateUserUI();
   go('login');

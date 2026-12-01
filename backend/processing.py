@@ -653,6 +653,39 @@ async def finalize_library_endpoint(
     enabled_count = sum(1 for r in library_records if r.get("habilitada"))
     final_status = "ready" if (not any_review and enabled_count > 0) else "needs_review"
 
+    # Estimate natural handwriting size (pt) from lowercase x-height glyphs on the 7 sheets.
+    xheights_px: list[float] = []
+    for rec in library_records:
+        if not rec.get("habilitada") or rec.get("tipo") != "caracter":
+            continue
+        if rec.get("texto") not in "acemnorsuvwxz":
+            continue
+        orig = rec.get("paths_original") or rec.get("paths") or []
+        ys = [pt[1] for loop in orig for pt in loop]
+        if len(ys) >= 3:
+            h_px = max(ys) - min(ys)
+            if h_px > 4.0:
+                xheights_px.append(h_px)
+    estimated_size_pt = 15.0
+    if xheights_px:
+        xheights_px.sort()
+        med_px = xheights_px[len(xheights_px) // 2]
+        xh_mm = med_px / MM_TO_CANONICAL
+        xh_pt = xh_mm * 72.0 / 25.4
+        estimated_size_pt = round(max(10.0, min(20.0, xh_pt / 0.54)), 1)
+
+    from backend.sheets import load_model_profile, _model_profile_path
+
+    profile = await load_model_profile(user.id, lib["id"]) or {}
+    profile["estimated_size_pt"] = estimated_size_pt
+    await sb.storage_upload(
+        "libraries",
+        _model_profile_path(user.id, lib["id"]),
+        json.dumps(profile, ensure_ascii=False).encode("utf-8"),
+        "application/json",
+        upsert=True,
+    )
+
     updated = await sb.rest_request(
         "PATCH",
         "handwriting_libraries",
@@ -665,6 +698,7 @@ async def finalize_library_endpoint(
         "library": updated[0] if updated else {**lib, "status": final_status, "storage_path": lib_storage_path},
         "sheets": sheets,
         "sample_summary": {"total": len(library_records), "accepted": enabled_count},
+        "model_profile": profile,
     }
 
 
