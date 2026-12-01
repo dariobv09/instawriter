@@ -127,6 +127,23 @@ class VectorHandwritingWriter:
     def word(self, text: str) -> list[tuple[Any, ...]]:
         if text in self.words:
             return [self._item(text, self.words)]
+        lead_punct = "¿¡([{\"«"
+        trail_punct = ".,;:!?)]}\"»"
+        i_lead = 0
+        while i_lead < len(text) and text[i_lead] in lead_punct:
+            i_lead += 1
+        i_trail = len(text)
+        while i_trail > i_lead and text[i_trail - 1] in trail_punct:
+            i_trail -= 1
+        core = text[i_lead:i_trail]
+        if core and core in self.words and (i_lead > 0 or i_trail < len(text)):
+            bits: list[tuple[Any, ...]] = []
+            for ch in text[:i_lead]:
+                bits.extend(self.word(ch))
+            bits.append(self._item(core, self.words))
+            for ch in text[i_trail:]:
+                bits.extend(self.word(ch))
+            return bits
         bits: list[tuple[Any, ...]] = []
         missing: list[str] = []
         i = 0
@@ -161,13 +178,13 @@ class VectorHandwritingWriter:
         return sum(b[4] for b in bits) + max(0, len(bits) - 1) * self.letter_gap
 
     @staticmethod
-    def _inset_loop(loop: list[list[float]], amount: float = 0.22) -> list[tuple[float, float]]:
+    def _inset_loop(loop: list[list[float]], amount: float = 0.12) -> list[tuple[float, float]]:
         n = len(loop)
         if n < 3 or amount <= 0:
             return [(pt[0], pt[1]) for pt in loop]
         xs = [pt[0] for pt in loop]
         ys = [pt[1] for pt in loop]
-        if max(xs) - min(xs) < 4.0 or max(ys) - min(ys) < 4.0:
+        if max(xs) - min(xs) < 6.0 or max(ys) - min(ys) < 6.0:
             return [(pt[0], pt[1]) for pt in loop]
         out: list[tuple[float, float]] = []
         for i in range(n):
@@ -193,7 +210,7 @@ class VectorHandwritingWriter:
                 for raw_loop in paths:
                     if len(raw_loop) < 3:
                         continue
-                    loop = self._inset_loop(raw_loop, 0.22) if self.thin else raw_loop
+                    loop = self._inset_loop(raw_loop, 0.12) if self.thin else raw_loop
                     cur = ((loop[-1][0] + loop[0][0]) / 2.0, (loop[-1][1] + loop[0][1]) / 2.0)
                     p.moveTo(*cur)
                     for j, pt in enumerate(loop):

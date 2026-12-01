@@ -76,12 +76,11 @@ def _solve_homography(src_pts: list[tuple[float, float]], dst_pts: list[tuple[fl
 
 
 def _find_corner_crosses(gray_arr) -> tuple[list[tuple[float, float]], list[tuple[float, float]]] | tuple[None, None]:
-    """Locate the four '+' registration crosses (or infer missing/paper corners) and their dst_mm."""
+    """Locate the four '+' registration crosses near the A4 sheet corners."""
     import numpy as np
-    from PIL import Image, ImageFilter
+    from PIL import Image
 
     h, w = gray_arr.shape
-    # Normalize analysis resolution (~1000 px wide) so thresholds work identically for any camera.
     ana_w = 1000
     ana_h = max(100, int(round(h * (ana_w / float(w)))))
     scale_x = w / float(ana_w)
@@ -92,47 +91,44 @@ def _find_corner_crosses(gray_arr) -> tuple[list[tuple[float, float]], list[tupl
     )
 
     paper_hi = float(np.percentile(small, 85))
-    paper_ys, paper_xs = np.where(small > max(90.0, paper_hi * 0.62))
-    has_paper_box = False
-    if len(paper_xs) > (ana_w * ana_h * 0.15):
+    paper_ys, paper_xs = np.where(small > max(90.0, paper_hi * 0.65))
+    if len(paper_xs) > (ana_w * ana_h * 0.20):
         px0, px1 = int(np.percentile(paper_xs, 1)), int(np.percentile(paper_xs, 99))
         py0, py1 = int(np.percentile(paper_ys, 1)), int(np.percentile(paper_ys, 99))
-        has_paper_box = (px1 - px0) < ana_w * 0.96 or (py1 - py0) < ana_h * 0.96
     else:
         px0, py0, px1, py1 = 0, 0, ana_w, ana_h
 
     pw = max(100, px1 - px0)
     ph = max(100, py1 - py0)
-    rx = max(40, int(pw * 0.18))
-    ry = max(40, int(ph * 0.14))
+    # Crosses sit at 4.76% from left/right and 3.37% from top/bottom.
+    # Search 14% x 11% windows around each corner so we stay clear of headers and letter cells.
+    rx = max(36, int(pw * 0.14))
+    ry = max(36, int(ph * 0.11))
     # Order: 0=bottom-left, 1=bottom-right, 2=top-left, 3=top-right.
     quadrants = [
-        (max(0, px0), min(ana_w, px0 + rx), max(0, py1 - ry), min(ana_h, py1), (float(px0), float(py1))),
-        (max(0, px1 - rx), min(ana_w, px1), max(0, py1 - ry), min(ana_h, py1), (float(px1), float(py1))),
-        (max(0, px0), min(ana_w, px0 + rx), max(0, py0), min(ana_h, py0 + ry), (float(px0), float(py0))),
-        (max(0, px1 - rx), min(ana_w, px1), max(0, py0), min(ana_h, py0 + ry), (float(px1), float(py0))),
+        (max(0, px0), min(ana_w, px0 + rx), max(0, py1 - ry), min(ana_h, py1), (px0 + pw * 0.048, py1 - ph * 0.034)),
+        (max(0, px1 - rx), min(ana_w, px1), max(0, py1 - ry), min(ana_h, py1), (px1 - pw * 0.048, py1 - ph * 0.034)),
+        (max(0, px0), min(ana_w, px0 + rx), max(0, py0), min(ana_h, py0 + ry), (px0 + pw * 0.048, py0 + ph * 0.034)),
+        (max(0, px1 - rx), min(ana_w, px1), max(0, py0), min(ana_h, py0 + ry), (px1 - pw * 0.048, py0 + ph * 0.034)),
     ]
 
-    min_dim = max(5, int(pw * 0.005))
-    max_dim = max(35, int(pw * 0.075))
+    min_dim = max(6, int(pw * 0.008))
+    max_dim = max(24, int(pw * 0.038))
     found: list[tuple[float, float] | None] = []
 
-    for x1, x2, y1, y2, corner_ref in quadrants:
+    for x1, x2, y1, y2, expected_ref in quadrants:
         if x2 <= x1 + 10 or y2 <= y1 + 10:
             found.append(None)
             continue
         sub_gray = small[y1:y2, x1:x2]
         local_bg = float(np.percentile(sub_gray, 85))
-        dark = (local_bg - sub_gray) > max(22.0, local_bg * 0.16)
-        bridged = (
-            np.array(Image.fromarray((dark * 255).astype("uint8")).filter(ImageFilter.MaxFilter(3))) > 127
-        )
-        parts = _components(bridged)
+        dark = (local_bg - sub_gray) > max(24.0, local_bg * 0.18)
+        parts = _components(dark)
         best_score = -1e9
         best_center: tuple[float, float] | None = None
 
         for pts in parts:
-            if len(pts) < 6:
+            if len(pts) < 8:
                 continue
             ys, xs = zip(*pts)
             min_y, max_y = min(ys), max(ys)
@@ -142,22 +138,33 @@ def _find_corner_crosses(gray_arr) -> tuple[list[tuple[float, float]], list[tupl
             if cw < min_dim or ch < min_dim or cw > max_dim or ch > max_dim:
                 continue
             aspect = cw / float(ch)
-            if aspect < 0.4 or aspect > 2.5:
+            if aspect < 0.60 or aspect > 1.67:
                 continue
             fill_ratio = len(pts) / float(cw * ch)
-            if fill_ratio < 0.04 or fill_ratio > 0.78:
+            if fill_ratio < 0.05 or fill_ratio > 0.60:
+                continue
+
+            sub = dark[min_y : max_y + 1, min_x : max_x + 1]
+            mid_y, mid_x = ch // 2, cw // 2
+            arm_h = float(sub[max(0, mid_y - 1) : mid_y + 2, :].mean())
+            arm_v = float(sub[:, max(0, mid_x - 1) : mid_x + 2].mean())
+            if arm_h < 0.35 or arm_v < 0.35:
+                continue
+            # A '+' has mostly empty outer corner quadrants.
+            qy, qx = max(1, ch // 3), max(1, cw // 3)
+            corner_ink = float(
+                sub[:qy, :qx].mean()
+                + sub[:qy, -qx:].mean()
+                + sub[-qy:, :qx].mean()
+                + sub[-qy:, -qx:].mean()
+            ) / 4.0
+            if corner_ink > 0.25:
                 continue
 
             cx = (min_x + max_x) * 0.5 + x1
             cy = (min_y + max_y) * 0.5 + y1
-            sub = bridged[min_y : max_y + 1, min_x : max_x + 1]
-            mid_y, mid_x = ch // 2, cw // 2
-            arm_score = float(
-                sub[max(0, mid_y - 1) : mid_y + 2, :].mean()
-                + sub[:, max(0, mid_x - 1) : mid_x + 2].mean()
-            )
-            dist_norm = ((cx - corner_ref[0]) ** 2 + (cy - corner_ref[1]) ** 2) ** 0.5 / max(1.0, pw)
-            score = arm_score * 2.0 - abs(1.0 - aspect) * 0.8 - dist_norm * 3.0
+            dist_norm = ((cx - expected_ref[0]) ** 2 + (cy - expected_ref[1]) ** 2) ** 0.5 / max(1.0, pw)
+            score = (arm_h + arm_v) * 2.0 - corner_ink * 2.5 - abs(1.0 - aspect) - dist_norm * 4.0
             if score > best_score:
                 best_score = score
                 best_center = (float(cx * scale_x), float(cy * scale_y))
@@ -168,7 +175,6 @@ def _find_corner_crosses(gray_arr) -> tuple[list[tuple[float, float]], list[tupl
     if len(present) == 4:
         return [c for c in found if c is not None], list(CROSS_MM)
 
-    # If 3 of 4 crosses were found, infer the 4th via parallelogram geometry: BL + TR == BR + TL.
     if len(present) == 3:
         missing = [i for i in range(4) if found[i] is None][0]
         bl, br, tl, tr = found[0], found[1], found[2], found[3]
@@ -182,18 +188,6 @@ def _find_corner_crosses(gray_arr) -> tuple[list[tuple[float, float]], list[tupl
             found[3] = (br[0] + tl[0] - bl[0], br[1] + tl[1] - bl[1])
         if all(c is not None for c in found):
             return [c for c in found if c is not None], list(CROSS_MM)
-
-    # Fallback to detected A4 sheet outer corners if the white paper is clearly framed.
-    paper_ratio = ph / float(pw)
-    if has_paper_box and 1.15 <= paper_ratio <= 1.70:
-        paper_src = [
-            (px0 * scale_x, py1 * scale_y),
-            (px1 * scale_x, py1 * scale_y),
-            (px0 * scale_x, py0 * scale_y),
-            (px1 * scale_x, py0 * scale_y),
-        ]
-        paper_dst_mm = [(0.0, 0.0), (210.0, 0.0), (0.0, 297.0), (210.0, 297.0)]
-        return paper_src, paper_dst_mm
 
     return None, None
 
@@ -551,15 +545,16 @@ async def _process_single_sheet(
 
     for ch, variant, px_box in boxes:
         x0, y0, x1, y1 = px_box
-        inner_box = (x0 + 2, y0 + 2, max(x0 + 3, x1 - 2), max(y0 + 3, y1 - 2))
+        inner_box = (x0 + 3, y0 + 3, max(x0 + 4, x1 - 3), max(y0 + 4, y1 - 3))
         crop = warped.crop(inner_box)
         glyph, png_bytes = _extract_glyph_from_crop(crop)
         if glyph is None or png_bytes is None:
             continue
         area_red = glyph["reduccion_area"]
         ink_px = glyph["ink_pixels"]
-        aspect_bad = glyph["width"] > glyph["height"] * 4.5 and ch not in "-_=+"
-        doubtful = area_red < 0 or area_red >= 0.45 or ink_px < 18 or aspect_bad
+        aspect_bad = glyph["width"] > glyph["height"] * 3.5 and ch not in "-_=+"
+        flat_bar = glyph["width"] > 25 and glyph["height"] <= 6 and ch not in "-_=+.,"
+        doubtful = area_red < 0 or area_red >= 0.45 or ink_px < 18 or aspect_bad or flat_bar
         ident = f"f{sheet_num}-{ord(ch):04x}-{variant}"
         record = {
             "id": ident,
