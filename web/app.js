@@ -3,7 +3,6 @@ const $ = id => document.getElementById(id);
 const TOTAL_SHEETS = 7;
 let side = 'odd';
 const pendingFiles = new Array(TOTAL_SHEETS).fill(null);
-const pendingModel = { odd: null, even: null };
 let authMode = 'login';
 const state = {
   user: null,
@@ -391,29 +390,7 @@ $('photos').onchange = () => {
 
 function applyModelProfile(profile) {
   state.modelProfile = profile || null;
-  const oddEl = $('model-odd-status');
-  const evenEl = $('model-even-status');
   const noteEl = $('model-active-note');
-
-  const formatSide = info => {
-    const m = info.margins;
-    return `A4 analizada · márgenes ${m.top}/${m.bottom}/${m.left}/${m.right} mm · interlineado ${info.spacing_mm} mm`;
-  };
-  if (oddEl) {
-    oddEl.textContent = pendingModel.odd
-      ? `Seleccionada: ${pendingModel.odd.name} (pendiente de enviar)`
-      : profile?.odd
-        ? formatSide(profile.odd)
-        : 'Sin archivo · obligatorio A4';
-  }
-  if (evenEl) {
-    evenEl.textContent = pendingModel.even
-      ? `Seleccionada: ${pendingModel.even.name} (pendiente de enviar)`
-      : profile?.even
-        ? formatSide(profile.even)
-        : 'Sin archivo · obligatorio A4';
-  }
-
   const comb = profile?.combined;
   const estSize = profile?.estimated_size_pt;
   if (!comb) {
@@ -424,7 +401,7 @@ function applyModelProfile(profile) {
     if (noteEl) {
       noteEl.hidden = !estSize;
       if (estSize) {
-        noteEl.textContent = `Tamaño natural detectado en tus fichas: ${estSize} pt (puedes subir carillas A4 para ajustar también márgenes e interlineado).`;
+        noteEl.textContent = `Tamaño natural detectado en tus fichas: ${estSize} pt.`;
       }
     }
     return;
@@ -442,45 +419,10 @@ function applyModelProfile(profile) {
   if (noteEl) {
     noteEl.hidden = false;
     noteEl.textContent =
-      `Medidas automáticas de tu libreta A4: ${state.sizePt} pt · interlineado ${comb.spacing_mm} mm · ` +
-      `palabras ×${state.wordSpacingFactor} · letras ×${state.letterSpacingFactor}.`;
+      `Medidas automáticas: ${state.sizePt} pt · interlineado ${comb.spacing_mm} mm.`;
   }
   if (!$('format').hidden) updatePreview();
 }
-
-['odd', 'even'].forEach(modelSide => {
-  const input = $('model-' + modelSide);
-  if (!input) return;
-  input.onchange = () => {
-    const file = input.files?.[0];
-    if (!file) return;
-    const err = validateSheetFile(file);
-    if (err) {
-      toast(`${file.name}: ${err}`);
-      input.value = '';
-      return;
-    }
-    const img = new Image();
-    const url = URL.createObjectURL(file);
-    img.onload = () => {
-      URL.revokeObjectURL(url);
-      const ratio = img.naturalHeight / Math.max(1, img.naturalWidth);
-      if (ratio < 1.22 || ratio > 1.62) {
-        toast('La carilla modelo debe ser una hoja A4 en vertical (proporción 210 × 297 mm).');
-        input.value = '';
-        return;
-      }
-      pendingModel[modelSide] = file;
-      applyModelProfile(state.modelProfile);
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      toast('No se pudo leer la imagen seleccionada.');
-      input.value = '';
-    };
-    img.src = url;
-  };
-});
 
 function result(issue, message) {
   $('result-mark').textContent = issue ? '!' : '✓';
@@ -549,18 +491,6 @@ $('send-sheets').onclick = async () => {
       const pct = 45 + Math.round(((i + 1) / Math.max(1, toProcess.length)) * 45);
       setSheetsProgress(pct, `Procesando página ${n} (${i + 1}/${toProcess.length})…`);
       await api(`/api/libraries/${libId}/process-sheet/${n}`, { method: 'POST' });
-    }
-
-    const modelUploads = ['odd', 'even'].filter(s => pendingModel[s]);
-    for (let i = 0; i < modelUploads.length; i++) {
-      const s = modelUploads[i];
-      setSheetsProgress(90 + i * 2, `Analizando carilla modelo ${s === 'odd' ? 'impar' : 'par'} (A4)…`);
-      const form = new FormData();
-      form.append('side', s);
-      form.append('file', pendingModel[s]);
-      const modelRes = await api(`/api/libraries/${libId}/model-sheets`, { method: 'POST', body: form });
-      pendingModel[s] = null;
-      applyModelProfile(modelRes.model_profile || null);
     }
 
     setSheetsProgress(95, 'Finalizando biblioteca…');
@@ -748,8 +678,6 @@ $('logout-btn').onclick = async () => {
   state.documents = [];
   state.lastDoc = null;
   pendingFiles.fill(null);
-  pendingModel.odd = null;
-  pendingModel.even = null;
   applyModelProfile(null);
   renderSheetSlots();
   renderSavedDocuments();
@@ -799,8 +727,6 @@ $('confirm-delete').onclick = async () => {
   $('consent').checked = false;
   $('format-form').reset();
   state.sizePt = 15;
-  pendingModel.odd = null;
-  pendingModel.even = null;
   applyModelProfile(null);
   margins.odd = { top: 22, bottom: 10, left: 25, right: 10 };
   margins.even = { top: 22, bottom: 10, left: 10, right: 25 };

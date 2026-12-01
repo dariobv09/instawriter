@@ -47,13 +47,6 @@ dialog{overflow-y:auto}
 .sheet-slot.is-ok .sheet-slot-info span{color:#166534}
 .slot-pick{border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:12px;cursor:pointer;white-space:nowrap;margin:0}
 .slot-pick input{display:none}
-.model-sheets{margin-top:22px;padding-top:18px;border-top:1px solid var(--line)}
-.model-sheets .eyebrow{margin-bottom:8px}
-.model-slots{margin-top:10px}
-.model-slot{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid var(--line);font-size:13px}
-.model-slot-info{flex:1;min-width:0;overflow-wrap:anywhere}
-.model-slot-info strong{display:block;font-weight:600;color:var(--fg)}
-.model-slot-info span{display:block;color:var(--soft);margin-top:2px}
 #model-active-note{margin:0 0 12px}
 .margin-group-title{margin:16px 0 4px;font-weight:600;color:var(--fg)}
 .progress-track{width:100%;height:6px;background:rgba(32,40,32,.12);border-radius:999px;overflow:hidden;margin-top:16px}

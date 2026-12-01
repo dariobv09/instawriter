@@ -75,54 +75,64 @@ def _solve_homography(src_pts: list[tuple[float, float]], dst_pts: list[tuple[fl
     return tuple(float(c) for c in coeffs)
 
 
-def _find_corner_crosses(gray_arr) -> list[tuple[float, float]] | None:
-    """Locate the four printed '+' registration crosses near the A4 sheet corners."""
+def _find_corner_crosses(gray_arr) -> tuple[list[tuple[float, float]], list[tuple[float, float]]] | tuple[None, None]:
+    """Locate the four '+' registration crosses (or infer missing/paper corners) and their dst_mm."""
     import numpy as np
     from PIL import Image, ImageFilter
 
     h, w = gray_arr.shape
-    paper_hi = float(np.percentile(gray_arr, 85))
-    paper_ys, paper_xs = np.where(gray_arr > max(90.0, paper_hi * 0.62))
-    if len(paper_xs) > (w * h * 0.15):
+    # Normalize analysis resolution (~1000 px wide) so thresholds work identically for any camera.
+    ana_w = 1000
+    ana_h = max(100, int(round(h * (ana_w / float(w)))))
+    scale_x = w / float(ana_w)
+    scale_y = h / float(ana_h)
+    small = np.array(
+        Image.fromarray(gray_arr.astype("uint8")).resize((ana_w, ana_h), Image.Resampling.BILINEAR),
+        dtype=np.float32,
+    )
+
+    paper_hi = float(np.percentile(small, 85))
+    paper_ys, paper_xs = np.where(small > max(90.0, paper_hi * 0.62))
+    has_paper_box = False
+    if len(paper_xs) > (ana_w * ana_h * 0.15):
         px0, px1 = int(np.percentile(paper_xs, 1)), int(np.percentile(paper_xs, 99))
         py0, py1 = int(np.percentile(paper_ys, 1)), int(np.percentile(paper_ys, 99))
+        has_paper_box = (px1 - px0) < ana_w * 0.96 or (py1 - py0) < ana_h * 0.96
     else:
-        px0, py0, px1, py1 = 0, 0, w, h
+        px0, py0, px1, py1 = 0, 0, ana_w, ana_h
 
     pw = max(100, px1 - px0)
     ph = max(100, py1 - py0)
-    # Crosses sit at 4.76% from left/right and 3.37% from top/bottom of the A4 sheet.
-    # Search 18% x 13% corner windows of the detected sheet, safely outside letter cells.
-    rx = max(45, int(pw * 0.18))
-    ry = max(45, int(ph * 0.13))
-    # Order MUST match CROSS_MM: bottom-left, bottom-right, top-left, top-right.
+    rx = max(40, int(pw * 0.18))
+    ry = max(40, int(ph * 0.14))
+    # Order: 0=bottom-left, 1=bottom-right, 2=top-left, 3=top-right.
     quadrants = [
-        (max(0, px0), min(w, px0 + rx), max(0, py1 - ry), min(h, py1), (float(px0), float(py1))),
-        (max(0, px1 - rx), min(w, px1), max(0, py1 - ry), min(h, py1), (float(px1), float(py1))),
-        (max(0, px0), min(w, px0 + rx), max(0, py0), min(h, py0 + ry), (float(px0), float(py0))),
-        (max(0, px1 - rx), min(w, px1), max(0, py0), min(h, py0 + ry), (float(px1), float(py0))),
+        (max(0, px0), min(ana_w, px0 + rx), max(0, py1 - ry), min(ana_h, py1), (float(px0), float(py1))),
+        (max(0, px1 - rx), min(ana_w, px1), max(0, py1 - ry), min(ana_h, py1), (float(px1), float(py1))),
+        (max(0, px0), min(ana_w, px0 + rx), max(0, py0), min(ana_h, py0 + ry), (float(px0), float(py0))),
+        (max(0, px1 - rx), min(ana_w, px1), max(0, py0), min(ana_h, py0 + ry), (float(px1), float(py0))),
     ]
 
     min_dim = max(5, int(pw * 0.005))
-    max_dim = max(30, int(pw * 0.07))
-    centers: list[tuple[float, float]] = []
+    max_dim = max(35, int(pw * 0.075))
+    found: list[tuple[float, float] | None] = []
 
     for x1, x2, y1, y2, corner_ref in quadrants:
         if x2 <= x1 + 10 or y2 <= y1 + 10:
-            return None
-        sub_gray = gray_arr[y1:y2, x1:x2]
+            found.append(None)
+            continue
+        sub_gray = small[y1:y2, x1:x2]
         local_bg = float(np.percentile(sub_gray, 85))
-        dark = (local_bg - sub_gray) > max(26.0, local_bg * 0.18)
-        # Bridge 1px gaps in thin printed '+' arms on high-res photos.
-        bridged = np.array(
-            Image.fromarray((dark * 255).astype("uint8")).filter(ImageFilter.MaxFilter(3))
-        ) > 127
+        dark = (local_bg - sub_gray) > max(22.0, local_bg * 0.16)
+        bridged = (
+            np.array(Image.fromarray((dark * 255).astype("uint8")).filter(ImageFilter.MaxFilter(3))) > 127
+        )
         parts = _components(bridged)
         best_score = -1e9
         best_center: tuple[float, float] | None = None
 
         for pts in parts:
-            if len(pts) < 8:
+            if len(pts) < 6:
                 continue
             ys, xs = zip(*pts)
             min_y, max_y = min(ys), max(ys)
@@ -132,14 +142,10 @@ def _find_corner_crosses(gray_arr) -> list[tuple[float, float]] | None:
             if cw < min_dim or ch < min_dim or cw > max_dim or ch > max_dim:
                 continue
             aspect = cw / float(ch)
-            if aspect < 0.45 or aspect > 2.2:
-                continue
-            gx0, gx1 = min_x + x1, max_x + x1
-            gy0, gy1 = min_y + y1, max_y + y1
-            if gx0 <= 1 or gy0 <= 1 or gx1 >= w - 2 or gy1 >= h - 2:
+            if aspect < 0.4 or aspect > 2.5:
                 continue
             fill_ratio = len(pts) / float(cw * ch)
-            if fill_ratio < 0.04 or fill_ratio > 0.72:
+            if fill_ratio < 0.04 or fill_ratio > 0.78:
                 continue
 
             cx = (min_x + max_x) * 0.5 + x1
@@ -154,12 +160,42 @@ def _find_corner_crosses(gray_arr) -> list[tuple[float, float]] | None:
             score = arm_score * 2.0 - abs(1.0 - aspect) * 0.8 - dist_norm * 3.0
             if score > best_score:
                 best_score = score
-                best_center = (float(cx), float(cy))
+                best_center = (float(cx * scale_x), float(cy * scale_y))
 
-        if best_center is None:
-            return None
-        centers.append(best_center)
-    return centers
+        found.append(best_center)
+
+    present = [i for i, c in enumerate(found) if c is not None]
+    if len(present) == 4:
+        return [c for c in found if c is not None], list(CROSS_MM)
+
+    # If 3 of 4 crosses were found, infer the 4th via parallelogram geometry: BL + TR == BR + TL.
+    if len(present) == 3:
+        missing = [i for i in range(4) if found[i] is None][0]
+        bl, br, tl, tr = found[0], found[1], found[2], found[3]
+        if missing == 0 and br and tl and tr:
+            found[0] = (br[0] + tl[0] - tr[0], br[1] + tl[1] - tr[1])
+        elif missing == 1 and bl and tl and tr:
+            found[1] = (bl[0] + tr[0] - tl[0], bl[1] + tr[1] - tl[1])
+        elif missing == 2 and bl and br and tr:
+            found[2] = (bl[0] + tr[0] - br[0], bl[1] + tr[1] - br[1])
+        elif missing == 3 and bl and br and tl:
+            found[3] = (br[0] + tl[0] - bl[0], br[1] + tl[1] - bl[1])
+        if all(c is not None for c in found):
+            return [c for c in found if c is not None], list(CROSS_MM)
+
+    # Fallback to detected A4 sheet outer corners if the white paper is clearly framed.
+    paper_ratio = ph / float(pw)
+    if has_paper_box and 1.15 <= paper_ratio <= 1.70:
+        paper_src = [
+            (px0 * scale_x, py1 * scale_y),
+            (px1 * scale_x, py1 * scale_y),
+            (px0 * scale_x, py0 * scale_y),
+            (px1 * scale_x, py0 * scale_y),
+        ]
+        paper_dst_mm = [(0.0, 0.0), (210.0, 0.0), (0.0, 297.0), (210.0, 297.0)]
+        return paper_src, paper_dst_mm
+
+    return None, None
 
 
 def _focus_score(gray_arr) -> float:
@@ -181,13 +217,13 @@ def _normalize_sheet(raw_bytes: bytes):
     if sharpness < 18.0:
         return None, sharpness, "La foto parece desenfocada o con poca nitidez. Repítela con buena luz."
 
-    corners = _find_corner_crosses(gray)
-    if corners is None:
+    corners, dst_mm = _find_corner_crosses(gray)
+    if corners is None or dst_mm is None:
         return None, sharpness, "No se detectaron las cuatro marcas de esquina de la plantilla."
 
     dst_pts = [
         (x_mm * MM_TO_CANONICAL, (297.0 - y_mm) * MM_TO_CANONICAL)
-        for x_mm, y_mm in CROSS_MM
+        for x_mm, y_mm in dst_mm
     ]
     # PIL perspective transform maps output (dst) -> input (src).
     coeffs = _solve_homography(dst_pts, corners)
