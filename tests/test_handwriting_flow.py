@@ -62,7 +62,12 @@ def natural_photo():
     return image_bytes(image)
 
 
-async def run():
+async def run(legacy_dir=None):
+    def sheet_photo(page):
+        return photo(page) if legacy_dir is None else (legacy_dir/f"ficha-{page}.jpeg").read_bytes()
+
+    content_type = "image/png" if legacy_dir is None else "image/jpeg"
+    filename = "page.png" if legacy_dir is None else "page.jpeg"
     library = dict(id=LIBRARY,user_id=USER,name="Prueba",status="draft",storage_path=None)
     sheets,documents,objects = {},{},{}
     current_user = AuthenticatedUser(USER,"test@example.com","test", None)
@@ -110,12 +115,12 @@ async def run():
             assert (await client.get("/api/templates/plantilla.pdf")).content.startswith(b"%PDF")
             assert (await client.get("/api/templates/pagina-6.pdf")).status_code == 404
             wrong = await client.post(base+"/sheets",data={"sheet_number":"1"},
-                                files={"file":("wrong.png",photo(2),"image/png")})
+                                files={"file":(filename,sheet_photo(2),content_type)})
             assert wrong.status_code == 201, wrong.text
             assert (await client.post(base+"/process-sheet/1")).json()["status"] == "needs_review"
             for page in range(1,6):
                 sent = await client.post(base+"/sheets",data={"sheet_number":str(page)},
-                                   files={"file":("page.png",photo(page),"image/png")})
+                                   files={"file":(filename,sheet_photo(page),content_type)})
                 assert sent.status_code == 201, sent.text
                 processed = await client.post(base+f"/process-sheet/{page}")
                 assert processed.json()["status"] == "accepted", processed.text
@@ -126,6 +131,15 @@ async def run():
             assert combined["word_spacing_factor"] != 1
             finalized = await client.post(base+"/finalize")
             assert finalized.json()["library"]["status"] == "ready", finalized.text
+            if legacy_dir is not None:
+                import json
+                original_bank = json.loads((legacy_dir.parent/"biblioteca.json").read_text(encoding="utf-8"))
+                web_bank = json.loads(objects["libraries",library["storage_path"]])
+                fields = ("tipo","texto","width","height","paths")
+                def geometry(records):
+                    return sorted(tuple(record[field] for field in fields)
+                                  for record in records if record["habilitada"])
+                assert geometry(web_bank) == geometry(original_bank)
             payload = dict(library_id=LIBRARY,text="Camino cerca del río. El agua cambia.",ink="blue")
             generated = await client.post("/api/documents/generate",json=payload)
             assert generated.status_code == 200, generated.text
@@ -145,8 +159,9 @@ async def run():
             assert (await client.get(data["preview_url"])).status_code == 404
     finally:
         app.dependency_overrides.clear()
-    print("PASS: cinco fichas con perspectiva, muestra natural, PDF, márgenes y acceso privado")
+    mode = "LETRA-V2, contornos iguales a la extracción local" if legacy_dir else "plantilla nueva con perspectiva"
+    print(f"PASS: {mode}, muestra natural, PDF, márgenes y acceso privado")
 
 
 if __name__ == "__main__":
-    asyncio.run(run())
+    asyncio.run(run(Path(sys.argv[1]) if len(sys.argv)>1 else None))

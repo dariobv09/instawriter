@@ -134,9 +134,9 @@ def outline(mask):
     return paths
 
 
-def extract(image, box, label, kind, source, variant, dest, enabled=True):
+def extract_geometry(image, box, *, natural=False):
     crop = image.crop(tuple(map(round,box)))
-    mask = ink_mask(crop, source.startswith("texto"))
+    mask = ink_mask(crop, natural)
     groups = components(mask)
     if not groups:
         return None
@@ -157,6 +157,14 @@ def extract(image, box, label, kind, source, variant, dest, enabled=True):
     paths = outline(smooth.filter(ImageFilter.GaussianBlur(.65)).point(lambda p: 255 if p > 122 else 0))
     if not paths:
         return None
+    return cleaned, bounds, paths
+
+
+def extract(image, box, label, kind, source, variant, dest, enabled=True):
+    extracted = extract_geometry(image, box, natural=source.startswith("texto"))
+    if extracted is None:
+        return None
+    cleaned, bounds, paths = extracted
     ident = f"{source}-{kind}-{label.encode('utf-8').hex()}-{variant}"
     relative = f"muestras/{ident}.png"
     ink = Image.new("RGBA",cleaned.size,(20,37,105,0))
@@ -167,6 +175,33 @@ def extract(image, box, label, kind, source, variant, dest, enabled=True):
                 caja_foto=list(map(round,box)),recorte_interior=bounds,width=cleaned.width,
                 height=cleaned.height,paths=paths,paths_original=paths,tinta=relative,
                 habilitada=enabled)
+
+
+def legacy_boxes(page):
+    """Crop positions and reviewed sample decisions for the calibrated LETRA-V2 layout."""
+    from backend.worksheet import ALPHABETS
+
+    if page <= 3:
+        groups = TABLES[page]
+        alphabet = ALPHABETS[page-1]
+        for index, char in enumerate(alphabet):
+            column, row = index % 2, index // 2
+            row_count = len(alphabet[column::2])
+            for variant in range(1,5):
+                box = (*table_point(groups[column],(variant-1+.10)/4,(row-.05)/row_count),
+                       *table_point(groups[column],(variant-.12)/4,(row+.93)/row_count))
+                enabled = (page,char,variant) not in REVIEW and (page,char) not in {(2,"Í"),(3,"&")}
+                yield char, variant, box, "caracter", enabled
+    if page == 5:
+        for char, points in zip("PEI",CAPITALS):
+            for variant,(x,y) in enumerate(points,5):
+                yield char, variant, (x-26,y-28,x+26,y+23), "caracter", (5,char,variant) not in REVIEW
+    if page == 4:
+        for index,(x1,x2,label) in enumerate(JOINS,1):
+            yield label, index, (x1,516,x2,590), "union", True
+    for index,(*box,label) in enumerate(WORDS.get(page,()),1):
+        enabled = (page==5 and label!="intelixencia") or label in {"casa","escribir"}
+        yield label, index, box, "palabra", enabled
 
 
 def main():
@@ -202,31 +237,10 @@ def main():
         if sample:
             records.append(sample)
 
-    alphabets = (
-        "abcdefghijklmnñopqrstuvwxyzáéíóúü",
-        "ABCDEFGHIJKLMNÑOPQRSTUVWXYZÁÉÍÓÚÜ",
-        "0123456789.,;:¿?¡!()[]+-=/%«»\"'@#&*_",
-    )
-    for page, groups in TABLES.items():
-        alphabet = alphabets[page-1]
-        for index, char in enumerate(alphabet):
-            column, row = index % 2, index // 2
-            row_count = len(alphabet[column::2])
-            for variant in range(1,5):
-                box = (*table_point(groups[column],(variant-1+.10)/4,(row-.05)/row_count),
-                       *table_point(groups[column],(variant-.12)/4,(row+.93)/row_count))
-                enabled = (page,char,variant) not in REVIEW and (page,char) not in {(2,"Í"),(3,"&")}
-                add(f"ficha-{page}",char,variant,box,enabled=enabled)
-    for char, points in zip("PEI",CAPITALS):
-        for variant,(x,y) in enumerate(points,5):
-            add("ficha-5",char,variant,(x-26,y-28,x+26,y+23),
-                enabled=(5,char,variant) not in REVIEW)
-    for index,(x1,x2,label) in enumerate(JOINS,1):
-        add("ficha-4",label,index,(x1,516,x2,590),"union")
-    for page, boxes in WORDS.items():
-        for index,(*box,label) in enumerate(boxes,1):
-            add(f"ficha-{page}",label,index,box,"palabra",
-                enabled=(page==5 and label!="intelixencia") or label in {"casa","escribir"})
+    from backend.worksheet import ALPHABETS
+    for page in range(1,6):
+        for label,variant,box,kind,enabled in legacy_boxes(page):
+            add(f"ficha-{page}",label,variant,box,kind,enabled)
     for page, boxes in NATURAL.items():
         for index,(*box,label) in enumerate(boxes,1):
             # Text crops are kept for review before automatic substitution.
@@ -236,7 +250,7 @@ def main():
     (dest / "biblioteca.json").write_text(json.dumps(records,ensure_ascii=False),encoding="utf-8")
     active = Counter(r["tipo"] for r in records if r["habilitada"])
     chars = Counter(r["texto"] for r in records if r["habilitada"] and r["tipo"]=="caracter")
-    missing = sorted(set("".join(alphabets))-chars.keys())
+    missing = sorted(set("".join(ALPHABETS))-chars.keys())
     print(f"{len(records)} recortes; activos {dict(active)}; cobertura {len(chars)}; sin muestra activa {missing}")
 
     for source in sources:
@@ -255,4 +269,7 @@ def main():
 
 
 if __name__ == "__main__":
+    import sys
+
+    sys.path.insert(0,str(ROOT.parent))
     main()

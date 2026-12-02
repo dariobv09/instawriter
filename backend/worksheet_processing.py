@@ -10,6 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from backend import supabase_client as sb
 from backend.auth import AuthenticatedUser, get_current_user
 from backend.libraries import get_library_detail, require_owned_library
+from backend.legacy_worksheet import MISSING_ALLOWED, read_legacy_worksheet
 from backend.worksheet import ALPHABETS, MARKERS, worksheet_cells
 from base_letra.reconstruir_base import components, ink_mask, outline
 
@@ -74,9 +75,20 @@ def rectify(photo, page):
 
 
 def read_worksheet(raw, page):
+    if not 1 <= page <= 5:
+        raise ValueError("Número de ficha no válido.")
     with Image.open(io.BytesIO(raw)) as original:
         photo = ImageOps.exif_transpose(original).convert("RGB")
-    flat = rectify(photo,page)
+    try:
+        flat = rectify(photo,page)
+    except ValueError as exc:
+        legacy = read_legacy_worksheet(photo,page)
+        if legacy is not None:
+            return legacy
+        raise ValueError(
+            "No se pudo identificar esta página. Si usas fichas LETRA-V2, prueba con la foto original "
+            "y comprueba el orden. Para fotos nuevas, usa la plantilla actual y deja visibles sus marcas negras."
+        ) from exc
     records = []
     for index,(kind,label,(x,y,width,height)) in enumerate(worksheet_cells(page)):
         box = (round((x+.4)*PX_PER_MM),round((297-y-height+.4)*PX_PER_MM),
@@ -126,7 +138,8 @@ async def process_sheet(library_id: str, page: int, user: AuthenticatedUser = De
             raise ValueError("Hay pocas muestras legibles. Rellena las casillas y vuelve a fotografiar la ficha.")
         expected = ALPHABETS[page-1] if page <= 3 else ("PEI" if page == 5 else "")
         found = {record["texto"] for record in records}
-        missing = [label for label in expected if label not in found]
+        optional = MISSING_ALLOWED.get(page,set()) if any(r["id"].startswith("legacy-") for r in records) else set()
+        missing = [label for label in expected if label not in found and label not in optional]
         if missing:
             raise ValueError("Faltan muestras legibles para " + " ".join(missing) + ".")
     except (ValueError,OSError) as exc:
