@@ -1,21 +1,18 @@
 """Document generation routes: validates text/options, invokes PDF engine, stores private PDFs."""
+import io
 import json
-from typing import Any, Literal
+from typing import Literal
 from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from backend import supabase_client as sb
 from backend.auth import AuthenticatedUser, get_current_user
 from backend.config import MAX_TEXT_CHARS
 from backend.libraries import require_owned_library, validate_uuid
-from backend.pdf_engine import (
-    DocumentOptions,
-    MarginSettings,
-    MissingGlyphError,
-    render_handwriting_pdf,
-)
+from base_letra.probar_base import render
 
 router = APIRouter(prefix="/api/documents", tags=["documents"])
 
@@ -42,7 +39,7 @@ class GenerateDocumentPayload(BaseModel):
     margins_even: MarginsPayload = Field(
         default_factory=lambda: MarginsPayload(top=22, bottom=10, left=10, right=25)
     )
-    seed: int = Field(default=24, ge=0, le=999_999)
+    seed: int = Field(default=26, ge=0, le=999_999)
     return_pdf: bool = False
 
 
@@ -51,116 +48,32 @@ async def generate_document(
     payload: GenerateDocumentPayload,
     user: AuthenticatedUser = Depends(get_current_user),
 ):
-    text_clean = payload.text.strip()
-    if not text_clean:
-        raise HTTPException(status_code=422, detail="El texto no puede estar vacío.")
-
     lib = await require_owned_library(payload.library_id, user)
-    if lib.get("status") != "ready" or not lib.get("storage_path"):
-        raise HTTPException(
-            status_code=409,
-            detail="La biblioteca todavía no está lista. Procesa y revisa tus fichas primero.",
-        )
-
-    raw_lib = await sb.storage_download("libraries", lib["storage_path"])
+    bank_path = lib.get("storage_path") or ""
+    if lib["status"] != "ready" or not bank_path.startswith(f"{user.id}/{lib['id']}/ink-v1/bank-"):
+        raise HTTPException(409, "Procesa las cinco fichas de la plantilla actual antes de generar.")
+    records = json.loads(await sb.storage_download("libraries", bank_path))
+    settings = payload.model_dump(exclude={"library_id", "text", "return_pdf", "title"})
+    output = io.BytesIO()
     try:
-        records = json.loads(raw_lib.decode("utf-8"))
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail="No se pudo leer la biblioteca vectorial.") from exc
-
-    doc_id = str(uuid4())
-    settings_json: dict[str, Any] = {
-        "size_pt": payload.size_pt,
-        "ink": payload.ink,
-        "spacing_mm": payload.spacing_mm,
-        "word_spacing_factor": payload.word_spacing_factor,
-        "letter_spacing_factor": payload.letter_spacing_factor,
-        "margins_odd": payload.margins_odd.model_dump(),
-        "margins_even": payload.margins_even.model_dump(),
-        "seed": payload.seed,
-    }
-    await sb.rest_request(
-        "POST",
-        "documents",
-        use_service_role=True,
-        json_body={
-            "id": doc_id,
-            "user_id": user.id,
-            "library_id": lib["id"],
-            "title": payload.title.strip(),
-            "text_content": text_clean,
-            "settings_json": settings_json,
-            "status": "processing",
-        },
-    )
-
-    options = DocumentOptions(
-        size_pt=payload.size_pt,
-        ink=payload.ink,
-        spacing_mm=float(payload.spacing_mm),
-        margins_odd=MarginSettings(**payload.margins_odd.model_dump()),
-        margins_even=MarginSettings(**payload.margins_even.model_dump()),
-        seed=payload.seed,
-        word_spacing_factor=payload.word_spacing_factor,
-        letter_spacing_factor=payload.letter_spacing_factor,
-    )
-    try:
-        pdf_bytes, page_count = render_handwriting_pdf(
-            records,
-            text_clean,
-            options,
-            title=payload.title.strip(),
-        )
-    except MissingGlyphError as exc:
-        await sb.rest_request(
-            "PATCH",
-            "documents",
-            use_service_role=True,
-            params={"id": f"eq.{doc_id}"},
-            json_body={"status": "failed", "error_code": "missing_glyphs"},
-        )
-        raise HTTPException(
-            status_code=422,
-            detail={"message": str(exc), "missing_chars": exc.missing_chars},
-        ) from exc
-    except RuntimeError as exc:
-        await sb.rest_request(
-            "PATCH",
-            "documents",
-            use_service_role=True,
-            params={"id": f"eq.{doc_id}"},
-            json_body={"status": "failed", "error_code": str(exc)[:100]},
-        )
-        raise HTTPException(status_code=503, detail="Motor PDF no disponible en este entorno.") from exc
-
-    pdf_path = f"{user.id}/{lib['id']}/{doc_id}.pdf"
-    await sb.storage_upload("documents", pdf_path, pdf_bytes, "application/pdf", upsert=True)
-    rows = await sb.rest_request(
-        "PATCH",
-        "documents",
-        use_service_role=True,
-        params={"id": f"eq.{doc_id}", "user_id": f"eq.{user.id}"},
-        json_body={"status": "ready", "pdf_path": pdf_path, "page_count": page_count},
-        prefer="return=representation",
-    )
-    doc = rows[0] if rows else {"id": doc_id, "page_count": page_count, "pdf_path": pdf_path}
+        pages = await run_in_threadpool(render, records, payload.text, output,
+                                        title=payload.title, **settings)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    pdf = output.getvalue()
     if payload.return_pdf:
-        return Response(
-            content=pdf_bytes,
-            media_type="application/pdf",
-            headers={
-                "Content-Disposition": f'attachment; filename="instawriter-{doc_id[:8]}.pdf"',
-                "Cache-Control": "no-store",
-            },
-        )
-
-    download_url = await sb.storage_create_signed_url("documents", pdf_path, expires_in=300)
-    return {
-        "document": doc,
-        "page_count": page_count,
-        "download_url": download_url,
-        "expires_in": 300,
-    }
+        return Response(pdf,media_type="application/pdf",headers={"Cache-Control":"no-store"})
+    did = str(uuid4())
+    path = f"{user.id}/{lib['id']}/{did}.pdf"
+    await sb.storage_upload("documents",path,pdf,"application/pdf",upsert=False)
+    rows = await sb.rest_request("POST","documents",use_service_role=True,prefer="return=representation",
+                                 json_body={"id":did,"user_id":user.id,"library_id":lib["id"],
+                                            "title":payload.title,"text_content":payload.text,
+                                            "settings_json":settings,"status":"ready",
+                                            "pdf_path":path,"page_count":pages})
+    route = f"/api/documents/{did}/download"
+    return {"document":rows[0],"page_count":pages,"download_url":route+"?direct=1",
+            "preview_url":route+"?direct=1&inline=1"}
 
 
 @router.get("")
@@ -182,6 +95,7 @@ async def list_documents(user: AuthenticatedUser = Depends(get_current_user)):
 async def download_document(
     document_id: str,
     direct: bool = Query(default=False),
+    inline: bool = Query(default=False),
     user: AuthenticatedUser = Depends(get_current_user),
 ):
     did = validate_uuid(document_id, "document_id")
@@ -206,7 +120,7 @@ async def download_document(
             content=pdf_bytes,
             media_type="application/pdf",
             headers={
-                "Content-Disposition": f'attachment; filename="instawriter-{did[:8]}.pdf"',
+                "Content-Disposition": f'{"inline" if inline else "attachment"}; filename="instawriter-{did[:8]}.pdf"',
                 "Cache-Control": "no-store",
             },
         )

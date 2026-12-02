@@ -1,7 +1,6 @@
 'use strict';
 const $ = id => document.getElementById(id);
-const TOTAL_SHEETS = 7;
-let side = 'odd';
+const TOTAL_SHEETS = 5;
 const pendingFiles = new Array(TOTAL_SHEETS).fill(null);
 let authMode = 'login';
 const state = {
@@ -55,7 +54,7 @@ async function api(path, opts = {}) {
 }
 
 function hasReadyLibrary() {
-  return Boolean(state.library && state.library.status === 'ready');
+  return Boolean(state.library?.status === 'ready' && state.library.storage_path?.includes('/ink-v1/bank-'));
 }
 
 function updateUserUI() {
@@ -73,7 +72,7 @@ function updateUserUI() {
     if (ready) {
       $('sheets-status').textContent = 'Tu biblioteca ya está lista. Puedes repetir fichas si quieres actualizarla.';
     } else {
-      $('sheets-status').textContent = 'Sube tus 7 fotos para procesar y guardar tu biblioteca personal.';
+      $('sheets-status').textContent = 'Sube tus cinco fotos para procesar y guardar tu biblioteca personal.';
     }
   }
 }
@@ -92,12 +91,12 @@ function routeView() {
       return;
     }
   }
-  if (route === 'editor') {
+  if (['editor', 'format'].includes(route)) {
     go('home');
     return;
   }
   if (state.user && ['format', 'download'].includes(route) && !hasReadyLibrary()) {
-    toast('Primero debes enviar y procesar tus 7 fichas.');
+    toast('Primero debes enviar y procesar tus cinco fichas.');
     if (location.hash !== '#sheets') {
       location.hash = 'sheets';
       return;
@@ -130,7 +129,6 @@ function routeView() {
     }[route] || 'Tu letra');
   window.scrollTo(0, 0);
   if (route === 'home') requestAnimationFrame(resizeEditor);
-  if (route === 'format') updatePreview();
   if (route === 'download' && state.lastDoc) {
     $('pdf-filename').textContent = `instawriter-${state.lastDoc.id.slice(0, 8)}.pdf`;
     $('pdf-detail').textContent = `${state.lastDoc.page_count} página(s) · Tu letra real`;
@@ -160,7 +158,7 @@ document.querySelectorAll('[data-auth-mode]').forEach(btn => {
 async function loadLibraries() {
   const data = await api('/api/libraries');
   const libs = data.libraries || [];
-  state.library = libs.find(l => l.status === 'ready') || libs[0] || null;
+  state.library = libs.find(l => l.status === 'ready' && l.storage_path?.includes('/ink-v1/bank-')) || libs[0] || null;
   state.sheets = [];
   if (state.library) {
     try {
@@ -284,7 +282,7 @@ $('welcome-next').onclick = async () => {
   go('how');
 };
 
-// --- Plantilla y subida de 7 fichas ---
+// --- Plantilla y subida de cinco fichas ---
 function setSheetsProgress(percent, text) {
   const wrap = $('sheets-progress-wrap');
   const bar = $('sheets-progress-bar');
@@ -306,6 +304,27 @@ function validateSheetFile(f) {
     return 'Supera el máximo de 15 MB.';
   }
   return null;
+}
+
+async function preparePhoto(file) {
+  const maxBytes = 3500000;
+  if (file.size <= maxBytes) return file;
+  const bitmap = await createImageBitmap(file);
+  try {
+    const canvas = document.createElement('canvas');
+    const scale = Math.min(1, 2000 / Math.max(bitmap.width, bitmap.height));
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.85));
+    if (!blob || blob.size > maxBytes) throw new Error('No se pudo preparar la foto. Usa una imagen más ligera.');
+    return new File([blob], 'muestra.jpg', { type: 'image/jpeg' });
+  } finally {
+    bitmap.close();
+  }
 }
 
 function renderSheetSlots() {
@@ -367,7 +386,7 @@ function renderSheetSlots() {
   }
 }
 
-$('templates').onclick = () => toast('Descargando plantilla-instawriter.pdf (7 páginas)…');
+$('templates').onclick = () => toast('Descargando plantilla-instawriter.pdf (5 páginas)…');
 $('photos').onchange = () => {
   const chosen = Array.from($('photos').files);
   if (!chosen.length) return;
@@ -407,10 +426,6 @@ function applyModelProfile(profile) {
     return;
   }
 
-  if (comb.margins_odd) margins.odd = { ...comb.margins_odd };
-  if (comb.margins_even) margins.even = { ...comb.margins_even };
-  syncMarginInputs();
-
   state.sizePt = comb.size_pt || estSize || 15;
   if (comb.spacing_mm) state.spacingOverride = comb.spacing_mm;
   state.wordSpacingFactor = comb.word_spacing_factor || 1.0;
@@ -421,7 +436,7 @@ function applyModelProfile(profile) {
     noteEl.textContent =
       `Medidas automáticas: ${state.sizePt} pt · interlineado ${comb.spacing_mm} mm.`;
   }
-  if (!$('format').hidden) updatePreview();
+
 }
 
 function result(issue, message) {
@@ -457,6 +472,18 @@ $('send-sheets').onclick = async () => {
     return;
   }
 
+  const naturalFiles = ['odd', 'even'].flatMap(side => {
+    const file = $('natural-' + side).files[0];
+    return file ? [{ side, file }] : [];
+  });
+  for (const { file } of naturalFiles) {
+    const error = validateSheetFile(file);
+    if (error) {
+      $('natural-status').textContent = error;
+      return;
+    }
+  }
+  $('natural-status').textContent = '';
   const btn = $('send-sheets');
   btn.disabled = true;
   try {
@@ -466,6 +493,7 @@ $('send-sheets').onclick = async () => {
       state.library = created.library;
     }
     const libId = state.library.id;
+    const currentBank = hasReadyLibrary();
     const uploadedSet = new Set(toUpload.map(u => u.sheetNumber));
     for (let i = 0; i < toUpload.length; i++) {
       const { sheetNumber, file } = toUpload[i];
@@ -473,7 +501,7 @@ $('send-sheets').onclick = async () => {
       setSheetsProgress(pct, `Subiendo página ${sheetNumber} (${i + 1}/${toUpload.length})…`);
       const form = new FormData();
       form.append('sheet_number', String(sheetNumber));
-      form.append('file', file);
+      form.append('file', await preparePhoto(file));
       await api(`/api/libraries/${libId}/sheets`, { method: 'POST', body: form });
       pendingFiles[sheetNumber - 1] = null;
     }
@@ -482,7 +510,7 @@ $('send-sheets').onclick = async () => {
     const toProcess = [];
     for (let n = 1; n <= TOTAL_SHEETS; n++) {
       const existing = byNum.get(n);
-      if (uploadedSet.has(n) || !existing || existing.status !== 'accepted') {
+      if (uploadedSet.has(n) || !existing || existing.status !== 'accepted' || !existing.storage_path?.split('/').pop().match(/^sheet-\d+-[a-f0-9]{32}\./)) {
         toProcess.push(n);
       }
     }
@@ -494,7 +522,22 @@ $('send-sheets').onclick = async () => {
     }
 
     setSheetsProgress(95, 'Finalizando biblioteca…');
-    const detail = await api(`/api/libraries/${libId}/finalize`, { method: 'POST' });
+    const warnings = [];
+    for (const { side, file } of naturalFiles) {
+      const form = new FormData();
+      form.append('side', side);
+      try {
+        form.append('file', await preparePhoto(file));
+        await api(`/api/libraries/${libId}/model-sheets`, { method: 'POST', body: form });
+        $('natural-' + side).value = '';
+      } catch (error) {
+        warnings.push(error.message);
+      }
+    }
+    $('natural-status').textContent = warnings.join(' ');
+    const detail = currentBank && !toProcess.length
+      ? await api(`/api/libraries/${libId}`)
+      : await api(`/api/libraries/${libId}/finalize`, { method: 'POST' });
     state.library = detail.library;
     state.sheets = detail.sheets || [];
     if (detail.model_profile) applyModelProfile(detail.model_profile);
@@ -502,7 +545,7 @@ $('send-sheets').onclick = async () => {
     updateUserUI();
     setSheetsProgress(100, detail.library.status === 'ready' ? 'Biblioteca completada.' : 'Revisión necesaria en algunas fichas.');
     if (detail.library.status === 'ready') {
-      result(false, `Biblioteca lista con ${detail.sample_summary.accepted} muestras aceptadas.`);
+      result(false, warnings.length ? 'Tu banco está listo. Revisa el aviso de tus fotos opcionales en Fichas.' : 'Tu banco de trazos está listo.');
     } else {
       const badSheets = state.sheets
         .filter(s => s.status !== 'accepted')
@@ -511,6 +554,7 @@ $('send-sheets').onclick = async () => {
       result(true, badSheets || 'Algunas fichas necesitan una foto más nítida.');
     }
   } catch (err) {
+    await loadLibraries().catch(() => {});
     setSheetsProgress(null, err.message);
     toast(err.message);
   } finally {
@@ -548,15 +592,6 @@ $('text').oninput = () => {
   $('text-error').textContent = '';
   resizeEditor();
 };
-$('text-next').onclick = () => {
-  if (!$('text').value.trim()) {
-    $('text-error').textContent = 'Escribe un texto para continuar.';
-    $('text').focus();
-    return;
-  }
-  go('format');
-};
-
 function syncMarginInputs() {
   for (const s of ['odd', 'even']) {
     for (const key of ['top', 'bottom', 'left', 'right']) {
@@ -575,34 +610,20 @@ function readMargins() {
   }
 }
 
-['odd', 'even'].forEach(s => {
-  for (const key of ['top', 'bottom', 'left', 'right']) {
-    const el = $(`margin-${s}-${key}`);
-    if (el) {
-      el.onfocus = () => {
-        side = s;
-        updatePreview();
-      };
-    }
-  }
-});
-
-function updatePreview() {
-  readMargins();
-  const size = state.sizePt || 15;
-  const gap = state.spacingOverride ?? 10;
-  const p = $('paper-text'),
-    m = margins[side],
-    scale = $('paper-text').parentElement.clientWidth / 210;
-  p.style.padding = `${m.top * scale}px ${m.right * scale}px ${m.bottom * scale}px ${m.left * scale}px`;
-  p.style.fontSize = (size * 25.4) / 72 * scale + 'px';
-  p.style.lineHeight = gap * scale + 'px';
-  p.style.color = document.querySelector('[name=ink]:checked').value === 'blue' ? '#153f91' : '#202020';
-  p.textContent =
-    $('text').value || 'Tu letra empieza aquí.\n\nEsta vista te ayuda a imaginar la distribución de tu documento.';
+function invalidatePreview() {
+  $('preview-stale').hidden = !state.lastDoc;
+  $('editor-download').hidden = true;
+  $('text-next').textContent = state.lastDoc ? 'Actualizar vista previa' : 'Pasar a mi letra';
 }
 
-$('format-form').oninput = updatePreview;
+function clearPreview() {
+  $('pdf-preview').hidden = true;
+  $('pdf-preview').removeAttribute('src');
+  $('preview-empty').hidden = false;
+  invalidatePreview();
+}
+
+$('format-form').oninput = invalidatePreview;
 $('format-form').onsubmit = async e => {
   e.preventDefault();
   readMargins();
@@ -614,11 +635,14 @@ $('format-form').onsubmit = async e => {
   $('format-error').textContent = '';
 
   if (!state.library || state.library.status !== 'ready') {
-    $('format-error').textContent = 'Primero debes subir y procesar tus 7 fichas para generar un PDF con tu letra.';
+    $('format-error').textContent = 'Primero debes subir y procesar tus cinco fichas para generar un PDF con tu letra.';
     return;
   }
-  const submitBtn = $('format-form').querySelector('button[type="submit"]');
+  const submitBtn = $('text-next');
+  const formState = new FormData($('format-form'));
+  const snapshot = JSON.stringify([$('text').value, margins, Array.from(formState), $('doc-title').value]);
   submitBtn.disabled = true;
+  submitBtn.textContent = 'Generando…';
   try {
     const docTitle = ($('doc-title')?.value || '').trim() || 'Documento InstaWriter';
     const res = await api('/api/documents/generate', {
@@ -641,17 +665,23 @@ $('format-form').onsubmit = async e => {
       page_count: res.page_count,
       download_url: res.download_url,
     };
-    await loadDocuments();
-    go('download');
+    const frame = $('pdf-preview');
+    frame.src = res.preview_url;
+    frame.hidden = false;
+    $('preview-empty').hidden = true;
+    $('editor-download').href = res.download_url;
+    readMargins();
+    const fresh = snapshot === JSON.stringify([$('text').value, margins, Array.from(new FormData($('format-form'))), $('doc-title').value]);
+    $('editor-download').hidden = !fresh;
+    $('preview-stale').hidden = fresh;
+    await loadDocuments().catch(() => {});
   } catch (err) {
     $('format-error').textContent = err.message;
   } finally {
-    submitBtn.disabled = false;
+    submitBtn.disabled = !hasReadyLibrary();
+    submitBtn.textContent = state.lastDoc ? 'Actualizar vista previa' : 'Pasar a mi letra';
   }
 };
-window.addEventListener('resize', () => {
-  if (!$('format').hidden) updatePreview();
-});
 
 $('download-pdf').onclick = () => {
   if (!state.lastDoc?.id) {
@@ -677,6 +707,12 @@ $('logout-btn').onclick = async () => {
   state.letterSpacingFactor = 1.0;
   state.documents = [];
   state.lastDoc = null;
+  $('text').value = '';
+  $('word-count').textContent = '0 palabras';
+  $('format-form').reset();
+  for (const slot of ['odd', 'even']) $('natural-' + slot).value = '';
+  $('natural-status').textContent = '';
+  clearPreview();
   pendingFiles.fill(null);
   applyModelProfile(null);
   renderSheetSlots();
@@ -715,6 +751,9 @@ $('confirm-delete').onclick = async () => {
   state.sheets = [];
   state.documents = [];
   state.lastDoc = null;
+  for (const slot of ['odd', 'even']) $('natural-' + slot).value = '';
+  $('natural-status').textContent = '';
+  clearPreview();
   $('delete-password').value = '';
   pendingFiles.fill(null);
   $('photos').value = '';

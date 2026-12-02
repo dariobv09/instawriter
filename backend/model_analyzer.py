@@ -1,5 +1,6 @@
 """Analyze A4 notebook model photos to extract margins, line spacing, and word/letter gaps."""
 import io
+from statistics import median
 from typing import Any
 from fastapi import HTTPException
 
@@ -32,7 +33,58 @@ def _percentile(vals: list[float], pct: float, default: float) -> float:
     return float(s[idx])
 
 
-def analyze_a4_notebook_page(image_bytes: bytes) -> dict[str, Any]:
+def natural_rhythm(gray):
+    from PIL import Image, ImageChops, ImageFilter
+
+    w, h = 600, round(600*gray.height/gray.width)
+    if not 120 <= h <= 1800:
+        raise HTTPException(422, "Usa una foto con varios renglones completos.")
+    image = gray.resize((w,h),Image.Resampling.BILINEAR)
+    raw = ImageChops.subtract(image.filter(ImageFilter.GaussianBlur(7)),image).tobytes()
+    border = 55
+    counts = [sum(a > 23 for a in raw[y*w+border:(y+1)*w-border]) for y in range(h)]
+    smoothed = [sum(counts[max(0,y-3):y+4])/7 for y in range(h)]
+    threshold = max(6,median(smoothed)*.67)
+    peaks = []
+    for y in range(10,h-10):
+        if smoothed[y] >= threshold and smoothed[y] == max(smoothed[y-6:y+7]):
+            if not peaks or y-peaks[-1] > 10:
+                peaks.append(y)
+    pitches = [b-a for a,b in zip(peaks,peaks[1:]) if 12 <= b-a <= 90]
+    if len(pitches) < 2:
+        raise HTTPException(422, "Usa una foto con buena luz y al menos tres líneas manuscritas.")
+    pitch = median(pitches)
+    pitches = [p for p in pitches if .72*pitch <= p <= 1.28*pitch]
+    if len(pitches) < 2:
+        raise HTTPException(422, "Las líneas se distinguen mal. Prueba con una foto más recta y nítida.")
+    pitch = median(pitches)
+    word_gaps, letter_gaps, heights = [], [], []
+    for peak in peaks:
+        radius = max(3,round(pitch*.31))
+        band = range(max(0,peak-radius),min(h,peak+radius+1))
+        active = [y for y in band if counts[y] >= max(4,smoothed[peak]*.45)]
+        if active:
+            heights.append(len(active))
+        columns = [x for x in range(border,w-border)
+                   if any(raw[y*w+x] > 24 for y in band)]
+        for a,b in zip(columns,columns[1:]):
+            gap = b-a-1
+            if .24*pitch <= gap <= 1.5*pitch:
+                word_gaps.append(gap)
+            elif 0 < gap < .24*pitch:
+                letter_gaps.append(gap)
+    return {
+        "margins":{"top":22,"bottom":10,"left":25,"right":10},
+        "spacing_mm":round(_clamp(pitch/max(1,_median(heights,pitch*.6))*3.3,7,14),1),
+        "size_pt":15.0,
+        "word_spacing_factor":round(_clamp(_median(word_gaps,pitch*.37)/(pitch*.37),.65,1.8),2),
+        "letter_spacing_factor":round(_clamp(_median(letter_gaps,pitch*.1)/(pitch*.1),.6,1.8),2),
+        "lines_detected":len(peaks),
+        "dimensions":{"width":gray.width,"height":gray.height},
+    }
+
+
+def analyze_a4_notebook_page(image_bytes: bytes, *, allow_crop: bool = False) -> dict[str, Any]:
     """Validate A4 portrait proportions and measure margins, line spacing, and text spacing."""
     try:
         from PIL import Image, ImageOps
@@ -54,8 +106,11 @@ def analyze_a4_notebook_page(image_bytes: bytes) -> dict[str, Any]:
             status_code=400,
             detail="La resolución de la carilla A4 es demasiado baja. Sube una foto más nítida.",
         )
+    if allow_crop:
+        return natural_rhythm(im)
     ratio = orig_h / float(orig_w)
-    if ratio < MIN_A4_RATIO or ratio > MAX_A4_RATIO:
+    full_page = MIN_A4_RATIO <= ratio <= MAX_A4_RATIO
+    if not full_page:
         raise HTTPException(
             status_code=422,
             detail="La carilla modelo debe tener formato A4 vertical (proporción 210 × 297 mm).",
@@ -64,6 +119,8 @@ def analyze_a4_notebook_page(image_bytes: bytes) -> dict[str, Any]:
     # Normalize working resolution (~0.5 mm/px) for fast, consistent analysis.
     w = 420
     h = max(1, int(round(w * ratio)))
+    if h > 1800:
+        raise HTTPException(422, "Usa una foto de una página o de varios renglones completos.")
     work = im.resize((w, h), Image.Resampling.BILINEAR)
     raw = work.tobytes()
 
@@ -125,7 +182,7 @@ def analyze_a4_notebook_page(image_bytes: bytes) -> dict[str, Any]:
     if not lines:
         raise HTTPException(
             status_code=422,
-            detail="No se detectó escritura suficiente en la carilla A4. Usa una foto con buena luz y texto manuscrito.",
+            detail="No se detectaron suficientes renglones. Usa una foto con buena luz y al menos tres líneas manuscritas.",
         )
 
     line_lefts: list[float] = []

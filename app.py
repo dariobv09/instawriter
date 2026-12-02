@@ -15,8 +15,8 @@ from backend.config import (
 )
 from backend.documents import router as documents_router
 from backend.libraries import router as libraries_router
-from backend.processing import router as processing_router
 from backend.sheets import router as sheets_router
+from backend.worksheet_processing import router as worksheet_router
 
 app = FastAPI(title="InstaWriter", docs_url=None, redoc_url=None, openapi_url=None)
 WEB = Path(__file__).resolve().parent / "web"
@@ -25,7 +25,7 @@ app.mount("/assets", StaticFiles(directory=WEB), name="assets")
 app.include_router(auth_router)
 app.include_router(libraries_router)
 app.include_router(sheets_router)
-app.include_router(processing_router)
+app.include_router(worksheet_router)
 app.include_router(documents_router)
 
 
@@ -43,6 +43,20 @@ async def download_template():
         pdf_path,
         media_type="application/pdf",
         filename="plantilla-instawriter.pdf",
+    )
+
+
+@app.get("/api/templates/pagina-{page_num}.pdf")
+async def download_template_page(page_num: int):
+    if page_num < 1 or page_num > 5:
+        raise HTTPException(status_code=404, detail="Página de plantilla no encontrada.")
+    pdf_path = WEB / "templates" / f"pagina-{page_num}.pdf"
+    if not pdf_path.exists():
+        raise HTTPException(status_code=404, detail="Página de plantilla no disponible.")
+    return FileResponse(
+        pdf_path,
+        media_type="application/pdf",
+        filename=f"instawriter-pagina-{page_num}.pdf",
     )
 
 

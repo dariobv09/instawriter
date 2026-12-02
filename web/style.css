@@ -66,3 +66,5 @@ dialog{overflow-y:auto}
 .composer-meta{width:min(940px,100%);display:flex;justify-content:space-between;align-items:center;gap:16px;padding:0 18px;margin-bottom:12px}
 #text-error{min-height:1.2em;margin:0 0 12px;text-align:center}
 @media(max-width:760px){#home .home-brand{font-size:38px}#home .entry-pill{border-radius:28px;padding:8px 10px 8px 16px}#home textarea#text{border-radius:22px;font-size:16px;padding:12px 4px}.composer-meta{padding:0 10px}}
+
+.natural-samples{margin:24px 0}.natural-samples label,.natural-samples input{display:block;margin-bottom:8px}.paper-preview iframe{width:100%;height:100%;border:0}.paper-preview #preview-empty{margin:28px 16px}.preview-column #editor-download{margin-top:16px}.format-layout details{margin:16px 0}.format-layout summary{cursor:pointer}.format-layout textarea#text{min-height:110px;width:100%;padding:16px}

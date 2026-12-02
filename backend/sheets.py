@@ -2,7 +2,9 @@
 import io
 import json
 from typing import Any, Literal
+from uuid import uuid4
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from starlette.concurrency import run_in_threadpool
 
 from backend import supabase_client as sb
 from backend.auth import AuthenticatedUser, get_current_user
@@ -42,6 +44,8 @@ def validate_image_dimensions(data: bytes) -> tuple[int, int] | None:
             width, height = im.size
     except Exception as exc:
         raise HTTPException(status_code=400, detail="La imagen está dañada o no se puede leer.") from exc
+    if width*height > 40_000_000:
+        raise HTTPException(422, "La foto tiene demasiados píxeles. Envíala a menor resolución.")
     if width < 300 or height < 300:
         raise HTTPException(
             status_code=400,
@@ -83,7 +87,7 @@ async def upload_sheet(
 
     mime, ext = sniff_image_type(raw)
     dims = validate_image_dimensions(raw)
-    storage_path = f"{user.id}/{lib['id']}/sheet-{sheet_number}.{ext}"
+    storage_path = f"{user.id}/{lib['id']}/sheet-{sheet_number}-{uuid4().hex}.{ext}"
 
     await sb.storage_upload("samples", storage_path, raw, mime, upsert=True)
     rows = await sb.rest_request(
@@ -206,9 +210,10 @@ async def upload_model_sheet(
         raise HTTPException(status_code=413, detail="Cada carilla debe pesar como máximo 15 MB.")
 
     mime, ext = sniff_image_type(raw)
-    analysis = analyze_a4_notebook_page(raw)
+    validate_image_dimensions(raw)
+    analysis = await run_in_threadpool(analyze_a4_notebook_page, raw, allow_crop=True)
 
-    img_path = f"{user.id}/{lib['id']}/model-{side}.{ext}"
+    img_path = f"{user.id}/{lib['id']}/model-{side}-{uuid4().hex}.{ext}"
     await sb.storage_upload("samples", img_path, raw, mime, upsert=True)
     analysis["storage_path"] = img_path
 
