@@ -10,6 +10,10 @@ from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 
 ROOT = Path(__file__).resolve().parent
+if __name__ == "__main__":
+    from suavizar_contorno import smooth_outline
+else:
+    from base_letra.suavizar_contorno import smooth_outline
 
 
 def render(records, text, output, *, size_pt=15, spacing_mm=25*25.4/72,
@@ -27,6 +31,7 @@ def render(records, text, output, *, size_pt=15, spacing_mm=25*25.4/72,
         raise ValueError("Escribe un texto para generar el documento.")
     rng = random.Random(seed)
     previous = {}
+    outlines = {}
     font_height = 8.5 * size_pt / 15
     gap = .6 * size_pt / 15 * letter_spacing_factor
 
@@ -73,7 +78,10 @@ def render(records, text, output, *, size_pt=15, spacing_mm=25*25.4/72,
     def draw_word(pdf, parts, x, y):
         for record, scale, rise in parts:
             path = pdf.beginPath()
-            for contour in record["paths"]:
+            key = record["id"]
+            if key not in outlines:
+                outlines[key] = [smooth_outline(contour) for contour in record["paths"] if len(contour)>=3]
+            for contour in outlines[key]:
                 previous = contour[-1]
                 first = contour[0]
                 origin = ((previous[0]+first[0])/2, (previous[1]+first[1])/2)
