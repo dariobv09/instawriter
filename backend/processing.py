@@ -406,9 +406,9 @@ async def _review_char_batch_with_openai(
     except ImportError:
         return {}
 
-    cell_w, cell_h, pad, label_w = 42, 50, 4, 34
+    cell_w, cell_h, pad, label_w = 84, 100, 6, 44
     max_cols = max(len(vars_) for _, vars_ in batch)
-    row_h = cell_h + 16
+    row_h = cell_h + 20
     img_w = label_w + max_cols * (cell_w + pad) + pad
     img_h = len(batch) * row_h + pad
     grid = Image.new("RGB", (img_w, img_h), (250, 249, 246))
@@ -419,18 +419,18 @@ async def _review_char_batch_with_openai(
 
     for r_idx, (ch, variants) in enumerate(batch):
         y0 = pad + r_idx * row_h
-        draw.text((4, y0 + cell_h // 2 - 6), f"{ch}:", fill=(20, 20, 20))
+        draw.text((6, y0 + cell_h // 2 - 6), f"{ch}:", fill=(20, 20, 20))
         row_labels.append(f"'{ch}'(1..{len(variants)})")
         idx_map: dict[int, int] = {}
         for pos, (rec_idx, png_bytes) in enumerate(variants, start=1):
             idx_map[pos] = rec_idx
             x0 = label_w + (pos - 1) * (cell_w + pad)
             draw.rectangle([x0, y0, x0 + cell_w - 1, y0 + cell_h - 1], outline=(210, 210, 210))
-            draw.text((x0 + 2, y0 + cell_h + 1), str(pos), fill=(60, 60, 60))
+            draw.text((x0 + 3, y0 + cell_h + 2), str(pos), fill=(60, 60, 60))
             try:
                 with Image.open(io.BytesIO(png_bytes)) as im:
                     thumb = im.convert("RGB")
-                    thumb.thumbnail((cell_w - 6, cell_h - 6), Image.Resampling.BILINEAR)
+                    thumb.thumbnail((cell_w - 8, cell_h - 8), Image.Resampling.BILINEAR)
                     ox = x0 + (cell_w - thumb.width) // 2
                     oy = y0 + (cell_h - thumb.height) // 2
                     grid.paste(thumb, (ox, oy))
@@ -460,8 +460,10 @@ async def _review_char_batch_with_openai(
                         "type": "text",
                         "text": (
                             "Filas: " + ", ".join(row_labels) + ". "
-                            "Para cada carácter incluye SOLO los números limpios y completos, "
-                            "sin corridas de tinta, manchas ni líneas de casilla. "
+                            "Para cada carácter incluye SOLO los números que muestren la letra o signo COMPLETO, "
+                            "limpio y con correspondencia exacta (descarta cualquier muestra incompleta, cortada, "
+                            "fragmentada, sin tilde en á/é/í/ó/ú/ü/ñ, sin punto en i/j, con corridas de tinta, "
+                            "manchas o líneas de casilla). Si todas están mal, devuelve []. "
                             "Formato: {\"results\": {\"a\": [1, 2], ...}}"
                         ),
                     },
@@ -614,8 +616,29 @@ async def _process_single_sheet(
                 sheet_records[rec_idx]["habilitada"] = is_ok
                 sheet_rows[rec_idx]["quality_status"] = "accepted" if is_ok else "excluded"
 
-    sheet_ok = len(sheet_records) > 0 or sheet_num not in glyph_boxes
-    note = None if sheet_ok else "No se pudieron extraer muestras legibles de esta ficha. Repítela con buena luz."
+    expected_chars: list[str] = []
+    seen_expected: set[str] = set()
+    for ch, _, _ in boxes:
+        if ch not in seen_expected:
+            seen_expected.add(ch)
+            expected_chars.append(ch)
+    accepted_counts: dict[str, int] = {}
+    for rec in sheet_records:
+        if rec.get("habilitada"):
+            ch_rec = rec.get("texto", "")
+            accepted_counts[ch_rec] = accepted_counts.get(ch_rec, 0) + 1
+    missing_chars = [ch for ch in expected_chars if accepted_counts.get(ch, 0) == 0]
+
+    if len(sheet_records) == 0 and sheet_num in glyph_boxes:
+        sheet_ok = False
+        note = "No se pudieron extraer muestras legibles de esta ficha. Repítela con buena luz."
+    elif missing_chars:
+        sheet_ok = False
+        chars_label = ", ".join(missing_chars)
+        note = f"En la ficha {sheet_num} no hay ninguna muestra válida para: {chars_label}."
+    else:
+        sheet_ok = True
+        note = None
 
     await sb.rest_request(
         "DELETE",

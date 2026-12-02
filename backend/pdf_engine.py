@@ -72,6 +72,32 @@ class VectorHandwritingWriter:
             if p5:
                 self.bank[ch] = p5
 
+        self.global_scale = self._compute_global_scale()
+
+    def _compute_global_scale(self) -> float | None:
+        xheights: list[float] = []
+        norm_heights: list[float] = []
+        for ch, recs in self.bank.items():
+            up, down = self.proportions(ch)
+            span = max(0.1, up + down)
+            for rec in recs:
+                orig = rec.get("paths_original") or rec.get("paths") or []
+                ys = [pt[1] for loop in orig for pt in loop]
+                if len(ys) < 3:
+                    continue
+                h_px = max(ys) - min(ys)
+                if h_px <= 1e-3:
+                    continue
+                if ch in "acemnorsuvwxz":
+                    xheights.append(h_px)
+                norm_heights.append(h_px / span)
+        samples = xheights or norm_heights
+        if not samples:
+            return None
+        samples.sort()
+        med = samples[len(samples) // 2]
+        return self.xh / max(1e-3, med)
+
     def _pick(self, key: str, bank: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
         candidates = bank[key]
         if not self.queues.get(key):
@@ -119,9 +145,10 @@ class VectorHandwritingWriter:
         box_h = max(1e-3, bbox[3] - bbox[1])
         up = max(self.proportions(ch)[0] for ch in text)
         down = max(self.proportions(ch)[1] for ch in text)
-        scale = self.xh * (up + down) / box_h
+        scale = self.global_scale if self.global_scale is not None else (self.xh * (up + down) / box_h)
         width = (bbox[2] - bbox[0]) * scale
-        ascent = up * self.xh
+        total_h = box_h * scale
+        ascent = total_h if down == 0 else total_h * (up / (up + down))
         return rec, paths, bbox, scale, width, ascent
 
     def word(self, text: str) -> list[tuple[Any, ...]]:

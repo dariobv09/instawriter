@@ -120,7 +120,40 @@ def run_tests():
     assert not isc()
     print("PASS: health not_configured", flush=True)
 
-    print("\n=== ALL 10 BACKEND TESTS PASSED ===", flush=True)
+    # 11. Global scaling preserves natural glyph proportions instead of stretching each glyph
+    from backend.pdf_engine import DocumentOptions, VectorHandwritingWriter
+    sample_records = [
+        {
+            "id": "a1",
+            "tipo": "caracter",
+            "texto": "a",
+            "habilitada": True,
+            "paths_original": [[[0, 0], [20, 0], [20, 20], [0, 20]]],
+        },
+        {
+            "id": "p1",
+            "tipo": "caracter",
+            "texto": "p",
+            "habilitada": True,
+            "paths_original": [[[0, 0], [20, 0], [20, 36], [0, 36]]],
+        },
+        {
+            "id": "c1",
+            "tipo": "caracter",
+            "texto": ",",
+            "habilitada": True,
+            "paths_original": [[[0, 0], [4, 0], [4, 6], [0, 6]]],
+        },
+    ]
+    writer = VectorHandwritingWriter(None, sample_records, DocumentOptions(size_pt=15.0))
+    bit_a = writer.word("a")[0]
+    bit_p = writer.word("p")[0]
+    bit_c = writer.word(",")[0]
+    assert abs(bit_a[3] - bit_p[3]) < 1e-6 and abs(bit_a[3] - bit_c[3]) < 1e-6
+    assert abs(bit_c[4] - 4 * bit_a[3]) < 1e-6  # comma keeps its 4px width, not blown up
+    print("PASS: global scaling preserves glyph proportions", flush=True)
+
+    print("\n=== ALL 11 BACKEND TESTS PASSED ===", flush=True)
 
 
 if __name__ == "__main__":
