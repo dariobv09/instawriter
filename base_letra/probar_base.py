@@ -4,6 +4,7 @@ from collections import defaultdict
 import json
 from pathlib import Path
 import random
+from statistics import median
 import unicodedata
 
 from reportlab.lib.pagesizes import A4
@@ -11,9 +12,30 @@ from reportlab.pdfgen import canvas
 
 ROOT = Path(__file__).resolve().parent
 if __name__ == "__main__":
-    from suavizar_contorno import smooth_outline
+    from suavizar_contorno import inset_outline, signed_area, smooth_outline
 else:
-    from base_letra.suavizar_contorno import smooth_outline
+    from base_letra.suavizar_contorno import inset_outline, signed_area, smooth_outline
+
+
+def clean_variants(label, variants):
+    if label not in {"o","O","z","Z"}:
+        return variants
+    clean = [r for r in variants if sum(signed_area(p)>0 for p in r["paths"]) == 1]
+    return clean or variants
+
+
+def proportions(label):
+    base = unicodedata.normalize("NFD", label)
+    up = 1.53 if any(c.isupper() or c in "bdhklfit" for c in base) else 1.0
+    down = .58 if any(c in "gjpqy" for c in base) else 0
+    if any(unicodedata.combining(c) for c in base):
+        up += .35
+    if len(label) == 1 and (label.isdigit() or label in "¿?¡!()"):
+        up = 1.52
+    return {
+        ".":(.19,0), ",":(.25,.23), ":":(.85,0), ";":(.85,.2),
+        "'":(.42,0), '"':(.42,0), "-":(.19,0), "_":(.19,0),
+    }.get(label,(up,down))
 
 
 def render(records, text, output, *, size_pt=15, spacing_mm=25*25.4/72,
@@ -23,6 +45,18 @@ def render(records, text, output, *, size_pt=15, spacing_mm=25*25.4/72,
     for record in records:
         if record["habilitada"]:
             banks[record["tipo"]][record["texto"]].append(record)
+    for label, variants in banks["caracter"].items():
+        banks["caracter"][label] = clean_variants(label, variants)
+    typical_widths = {
+        label: median(r["width"]/r["height"] for r in variants)*sum(proportions(label))
+        for label,variants in banks["caracter"].items()
+    }
+    for kind in ("palabra","union"):
+        for label,variants in banks[kind].items():
+            typical = sum(typical_widths.get(char,.5) for char in label)
+            height = sum(proportions(label))
+            banks[kind][label] = [r for r in variants
+                                  if .76*typical <= r["width"]/r["height"]*height <= 1.45*typical]
     text = unicodedata.normalize("NFC", text)
     missing = sorted(set(text)-banks["caracter"].keys()-{" ", "\t", "\r", "\n"})
     if missing:
@@ -38,9 +72,9 @@ def render(records, text, output, *, size_pt=15, spacing_mm=25*25.4/72,
     def shape(token):
         pieces = []
         while token:
-            if token in banks["palabra"]:
+            if banks["palabra"].get(token):
                 label, bank = token, banks["palabra"]
-            elif token[:2] in banks["union"]:
+            elif banks["union"].get(token[:2]):
                 label, bank = token[:2], banks["union"]
             else:
                 label, bank = token[0], banks["caracter"]
@@ -48,24 +82,7 @@ def render(records, text, output, *, size_pt=15, spacing_mm=25*25.4/72,
             candidates = [r for r in variants if r["id"] != previous.get(label)] or variants
             chosen = rng.choice(candidates)
             previous[label] = chosen["id"]
-            base = unicodedata.normalize("NFD", label)
-            upper = any(c.isupper() or c in "bdhklfit" for c in base)
-            accents = any(unicodedata.combining(c) for c in base)
-            descender = any(c in "gjpqy" for c in base)
-            down = .58 if descender else 0
-            up = 1.53 if upper else 1.0
-            if accents:
-                up += .35
-            if len(label) == 1 and (label.isdigit() or label in "¿?¡!()"):
-                up = 1.52
-            if label in ".,":
-                up, down = (.19, .23) if label == "," else (.19, 0)
-            elif label in (":", ";"):
-                up, down = .85, (.2 if label == ";" else 0)
-            elif label in ("'", '"'):
-                up, down = .42, 0
-            elif label in ("-", "_"):
-                up, down = .19, 0
+            up,down = proportions(label)
             scale = font_height*(up+down)/chosen["height"]
             rise = chosen["height"]*scale-font_height*down
             if label in ("-", "_", "'", '"'):
@@ -78,9 +95,13 @@ def render(records, text, output, *, size_pt=15, spacing_mm=25*25.4/72,
     def draw_word(pdf, parts, x, y):
         for record, scale, rise in parts:
             path = pdf.beginPath()
-            key = record["id"]
+            comma = record["texto"] == ","
+            key = (record["id"],scale)
             if key not in outlines:
                 outlines[key] = [smooth_outline(contour) for contour in record["paths"] if len(contour)>=3]
+                if record["texto"].isalpha():
+                    outlines[key] = [inset_outline(loop,min(.43,.11/scale))
+                                     for loop in outlines[key]]
             for contour in outlines[key]:
                 previous = contour[-1]
                 first = contour[0]
@@ -96,7 +117,11 @@ def render(records, text, output, *, size_pt=15, spacing_mm=25*25.4/72,
                                  x+end[0]*scale,y+rise-end[1]*scale)
                     origin = end
                 path.close()
-            pdf.drawPath(path,stroke=0,fill=1,fillMode=0)
+            if comma:
+                pdf.setStrokeColorRGB(*color)
+                pdf.setLineWidth(.23*size_pt/15)
+                pdf.setLineJoin(1)
+            pdf.drawPath(path,stroke=comma,fill=1,fillMode=0)
             x += record["width"]*scale+gap
 
     pdf = canvas.Canvas(output if hasattr(output,"write") else str(output),

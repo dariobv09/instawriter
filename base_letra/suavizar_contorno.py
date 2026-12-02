@@ -3,6 +3,28 @@ from bisect import bisect_right
 from math import ceil, exp, hypot
 
 
+def signed_area(points):
+    return sum(x*ny-nx*y for (x,y),(nx,ny) in zip(points,points[1:]+points[:1]))/2
+
+
+def inset_outline(points, distance):
+    """Move the border toward the ink, including around counters."""
+    result = []
+    for i,(x,y) in enumerate(points):
+        ax,ay = points[i-1]
+        bx,by = points[(i+1)%len(points)]
+        before,after = hypot(x-ax,y-ay),hypot(bx-x,by-y)
+        if not before or not after:
+            result.append((x,y))
+            continue
+        nx = (ay-y)/before+(y-by)/after
+        ny = (x-ax)/before+(bx-x)/after
+        length = hypot(nx,ny)
+        factor = distance/max(1.35,length)
+        result.append((x+nx*factor,y+ny*factor))
+    return result
+
+
 def simplify(points, tolerance):
     keep = {0, len(points)-1}
     pending = [(0,len(points)-1)]
