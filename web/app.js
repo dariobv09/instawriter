@@ -387,25 +387,36 @@ function renderSheetSlots() {
 }
 
 $('templates').onclick = () => toast('Descargando plantilla-instawriter.pdf (5 páginas)…');
-$('photos').onchange = () => {
-  const chosen = Array.from($('photos').files);
-  if (!chosen.length) return;
-  if (chosen.length > TOTAL_SHEETS) {
-    toast(`Has seleccionado ${chosen.length} fotos; el máximo es ${TOTAL_SHEETS}.`);
-    return;
-  }
-  for (let i = 0; i < chosen.length; i++) {
-    const err = validateSheetFile(chosen[i]);
-    if (err) {
-      toast(`${chosen[i].name}: ${err}`);
+if ($('photos')) {
+  $('photos').onchange = () => {
+    const chosen = Array.from($('photos').files);
+    if (!chosen.length) return;
+    if (chosen.length > TOTAL_SHEETS) {
+      toast(`Has seleccionado ${chosen.length} fotos; el máximo es ${TOTAL_SHEETS}.`);
       return;
     }
+    for (let i = 0; i < chosen.length; i++) {
+      const err = validateSheetFile(chosen[i]);
+      if (err) {
+        toast(`${chosen[i].name}: ${err}`);
+        return;
+      }
+    }
+    chosen.forEach((f, idx) => {
+      pendingFiles[idx] = f;
+    });
+    renderSheetSlots();
+  };
+}
+for (const side of ['odd', 'even']) {
+  const input = $('natural-' + side);
+  const nameEl = $(`natural-${side}-name`);
+  if (input && nameEl) {
+    input.onchange = () => {
+      nameEl.textContent = input.files?.[0]?.name || 'Ningún archivo seleccionado';
+    };
   }
-  chosen.forEach((f, idx) => {
-    pendingFiles[idx] = f;
-  });
-  renderSheetSlots();
-};
+}
 
 function applyModelProfile(profile) {
   state.modelProfile = profile || null;
@@ -415,6 +426,7 @@ function applyModelProfile(profile) {
   if (!comb) {
     state.sizePt = estSize || 15;
     state.spacingOverride = null;
+    if ($('spacing-mm')) $('spacing-mm').value = 10;
     state.wordSpacingFactor = 1.0;
     state.letterSpacingFactor = 1.0;
     if (noteEl) {
@@ -427,7 +439,10 @@ function applyModelProfile(profile) {
   }
 
   state.sizePt = comb.size_pt || estSize || 15;
-  if (comb.spacing_mm) state.spacingOverride = comb.spacing_mm;
+  if (comb.spacing_mm) {
+    state.spacingOverride = comb.spacing_mm;
+    if ($('spacing-mm')) $('spacing-mm').value = comb.spacing_mm;
+  }
   state.wordSpacingFactor = comb.word_spacing_factor || 1.0;
   state.letterSpacingFactor = comb.letter_spacing_factor || 1.0;
 
@@ -505,7 +520,7 @@ $('send-sheets').onclick = async () => {
       await api(`/api/libraries/${libId}/sheets`, { method: 'POST', body: form });
       pendingFiles[sheetNumber - 1] = null;
     }
-    $('photos').value = '';
+    if ($('photos')) $('photos').value = '';
 
     const toProcess = [];
     for (let n = 1; n <= TOTAL_SHEETS; n++) {
@@ -530,6 +545,7 @@ $('send-sheets').onclick = async () => {
         form.append('file', await preparePhoto(file));
         await api(`/api/libraries/${libId}/model-sheets`, { method: 'POST', body: form });
         $('natural-' + side).value = '';
+        if ($(`natural-${side}-name`)) $(`natural-${side}-name`).textContent = 'Ningún archivo seleccionado';
       } catch (error) {
         warnings.push(error.message);
       }
@@ -645,6 +661,8 @@ $('format-form').onsubmit = async e => {
   submitBtn.textContent = 'Generando…';
   try {
     const docTitle = ($('doc-title')?.value || '').trim() || 'Documento InstaWriter';
+    const spacingInput = Number($('spacing-mm')?.value);
+    const spacingMm = Number.isFinite(spacingInput) && spacingInput >= 4 ? spacingInput : (state.spacingOverride ?? 10);
     const res = await api('/api/documents/generate', {
       method: 'POST',
       body: {
@@ -653,7 +671,7 @@ $('format-form').onsubmit = async e => {
         text: $('text').value.trim(),
         size_pt: state.sizePt || 15,
         ink: document.querySelector('[name=ink]:checked').value,
-        spacing_mm: state.spacingOverride ?? 10,
+        spacing_mm: spacingMm,
         word_spacing_factor: state.wordSpacingFactor,
         letter_spacing_factor: state.letterSpacingFactor,
         margins_odd: margins.odd,
@@ -710,7 +728,10 @@ $('logout-btn').onclick = async () => {
   $('text').value = '';
   $('word-count').textContent = '0 palabras';
   $('format-form').reset();
-  for (const slot of ['odd', 'even']) $('natural-' + slot).value = '';
+  for (const slot of ['odd', 'even']) {
+    $('natural-' + slot).value = '';
+    if ($(`natural-${slot}-name`)) $(`natural-${slot}-name`).textContent = 'Ningún archivo seleccionado';
+  }
   $('natural-status').textContent = '';
   clearPreview();
   pendingFiles.fill(null);
@@ -751,12 +772,15 @@ $('confirm-delete').onclick = async () => {
   state.sheets = [];
   state.documents = [];
   state.lastDoc = null;
-  for (const slot of ['odd', 'even']) $('natural-' + slot).value = '';
+  for (const slot of ['odd', 'even']) {
+    $('natural-' + slot).value = '';
+    if ($(`natural-${slot}-name`)) $(`natural-${slot}-name`).textContent = 'Ningún archivo seleccionado';
+  }
   $('natural-status').textContent = '';
   clearPreview();
   $('delete-password').value = '';
   pendingFiles.fill(null);
-  $('photos').value = '';
+  if ($('photos')) $('photos').value = '';
   renderSheetSlots();
   renderSavedDocuments();
   $('text').value = '';
