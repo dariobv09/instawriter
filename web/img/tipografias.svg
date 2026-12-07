@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540" role="img" aria-label="Muestras de diferentes estilos de tipografía y escritura">
+  <defs>
+    <linearGradient id="bg-paper" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f3efe6"/>
+      <stop offset="100%" stop-color="#e8e2d5"/>
+    </linearGradient>
+    <filter id="card-shadow" x="-10%" y="-10%" width="125%" height="125%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#202820" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+
+  <!-- Studio surface -->
+  <rect width="960" height="540" fill="url(#bg-paper)"/>
+
+  <!-- Subtle ruled background sheet -->
+  <g transform="translate(55, 36) rotate(-3)" filter="url(#card-shadow)">
+    <rect width="310" height="220" rx="12" fill="#faf9f6" stroke="#202820" stroke-opacity="0.16"/>
+    <line x1="24" y1="68" x2="286" y2="68" stroke="#202820" stroke-opacity="0.12"/>
+    <line x1="24" y1="114" x2="286" y2="114" stroke="#202820" stroke-opacity="0.12"/>
+    <line x1="24" y1="160" x2="286" y2="160" stroke="#202820" stroke-opacity="0.12"/>
+    <text x="26" y="56" font-family="Georgia, 'Times New Roman', serif" font-style="italic" font-size="30" fill="#202820">Caligrafía clásica</text>
+    <text x="26" y="102" font-family="Georgia, 'Times New Roman', serif" font-style="italic" font-size="22" fill="#202820" fill-opacity="0.82">Aa Bb Cc · Trazo fino</text>
+    <text x="26" y="148" font-family="Georgia, 'Times New Roman', serif" font-size="18" fill="#202820" fill-opacity="0.65">Elegancia editorial en papel</text>
+  </g>
+
+  <!-- Card 2: Cursive / Script feel -->
+  <g transform="translate(345, 28) rotate(2)" filter="url(#card-shadow)">
+    <rect width="320" height="215" rx="14" fill="#fffdf9" stroke="#202820" stroke-opacity="0.16"/>
+    <text x="28" y="64" font-family="'Brush Script MT', 'Segoe Script', cursive" font-size="38" fill="#1d2f6f">Tu letra natural</text>
+    <text x="28" y="114" font-family="'Segoe Script', 'Comic Sans MS', cursive" font-size="22" fill="#1d2f6f" fill-opacity="0.86">enlaces fluidos y reales</text>
+    <path d="M28 148 Q 95 130, 160 148 T 285 144" fill="none" stroke="#1d2f6f" stroke-width="2" stroke-opacity="0.55" stroke-linecap="round"/>
+    <text x="28" y="185" font-family="system-ui, sans-serif" font-size="11" letter-spacing="2" fill="#202820" fill-opacity="0.55">TINTA AZUL BOLI</text>
+  </g>
+
+  <!-- Card 3: Bold Display Serif -->
+  <g transform="translate(642, 48) rotate(4)" filter="url(#card-shadow)">
+    <rect width="265" height="225" rx="12" fill="#faf9f6" stroke="#202820" stroke-opacity="0.18"/>
+    <text x="26" y="76" font-family="Georgia, serif" font-weight="700" font-size="48" letter-spacing="-2" fill="#202820">Aa Gg</text>
+    <text x="26" y="122" font-family="Georgia, serif" font-weight="700" font-size="24" fill="#202820">Serif marcada</text>
+    <text x="26" y="160" font-family="Georgia, serif" font-size="15" fill="#202820" fill-opacity="0.72">Definición de alto contraste</text>
+    <text x="26" y="192" font-family="Georgia, serif" font-size="15" fill="#202820" fill-opacity="0.72">para apuntes y títulos.</text>
+  </g>
+
+  <!-- Card 4: Clean Monospace / Technical -->
+  <g transform="translate(78, 265) rotate(2)" filter="url(#card-shadow)">
+    <rect width="295" height="215" rx="14" fill="#fffdf9" stroke="#202820" stroke-opacity="0.16"/>
+    <text x="26" y="58" font-family="'Courier New', Courier, monospace" font-weight="700" font-size="26" fill="#202820">Letra técnica</text>
+    <text x="26" y="96" font-family="'Courier New', Courier, monospace" font-size="18" fill="#202820" fill-opacity="0.82">0123456789 · abcdef</text>
+    <text x="26" y="132" font-family="'Courier New', Courier, monospace" font-size="16" fill="#202820" fill-opacity="0.7">Espaciado uniforme</text>
+    <text x="26" y="168" font-family="'Courier New', Courier, monospace" font-size="16" fill="#202820" fill-opacity="0.7">y trazos claros.</text>
+  </g>
+
+  <!-- Card 5: Center Showcase Card -->
+  <g transform="translate(340, 210) rotate(-1.5)" filter="url(#card-shadow)">
+    <rect width="310" height="265" rx="16" fill="#202820"/>
+    <text x="28" y="54" font-family="system-ui, sans-serif" font-size="11" letter-spacing="2.2" fill="#faf9f6" fill-opacity="0.65">MUESTRA MULTIESTILO</text>
+    <text x="28" y="112" font-family="Georgia, serif" font-style="italic" font-size="38" fill="#faf9f6">Cada palabra,</text>
+    <text x="28" y="156" font-family="system-ui, sans-serif" font-weight="700" font-size="32" letter-spacing="-1" fill="#faf9f6">con tu trazo.</text>
+    <line x1="28" y1="184" x2="282" y2="184" stroke="#faf9f6" stroke-opacity="0.22"/>
+    <text x="28" y="218" font-family="'Segoe Script', cursive" font-size="20" fill="#faf9f6" fill-opacity="0.9">Cursiva · Imprenta · Mixta</text>
+  </g>
+
+  <!-- Card 6: Modern Sans / Minimal -->
+  <g transform="translate(632, 268) rotate(-3)" filter="url(#card-shadow)">
+    <rect width="275" height="215" rx="14" fill="#faf9f6" stroke="#202820" stroke-opacity="0.18"/>
+    <text x="26" y="64" font-family="system-ui, -apple-system, sans-serif" font-weight="700" font-size="32" letter-spacing="-1.2" fill="#202820">Imprenta</text>
+    <text x="26" y="102" font-family="system-ui, -apple-system, sans-serif" font-weight="300" font-size="24" fill="#202820" fill-opacity="0.82">Limpia y legible</text>
+    <text x="26" y="146" font-family="Georgia, serif" font-style="italic" font-size="20" fill="#202820" fill-opacity="0.7">Q q R r S s T t</text>
+    <text x="26" y="182" font-family="system-ui, sans-serif" font-size="12" letter-spacing="1.8" fill="#202820" fill-opacity="0.55">ALTA CALIDAD VECTORIAL</text>
+  </g>
+</svg>

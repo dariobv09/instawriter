@@ -15,10 +15,12 @@ from backend.config import (
 )
 from backend.documents import router as documents_router
 from backend.libraries import router as libraries_router
+from backend.security import security_middleware
 from backend.sheets import router as sheets_router
 from backend.worksheet_processing import router as worksheet_router
 
 app = FastAPI(title="InstaWriter", docs_url=None, redoc_url=None, openapi_url=None)
+app.middleware("http")(security_middleware)
 WEB = Path(__file__).resolve().parent / "web"
 app.mount("/assets", StaticFiles(directory=WEB), name="assets")
 
@@ -32,6 +34,11 @@ app.include_router(documents_router)
 @app.get("/", response_class=HTMLResponse)
 async def home():
     return WEB.joinpath("index.html").read_text(encoding="utf-8")
+
+
+@app.get("/suscripcion", response_class=HTMLResponse)
+async def subscription_page():
+    return WEB.joinpath("suscripcion.html").read_text(encoding="utf-8")
 
 
 @app.get("/api/templates/plantilla.pdf")

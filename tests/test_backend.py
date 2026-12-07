@@ -97,7 +97,48 @@ def run_tests():
     assert not isc()
     print("PASS: health not_configured", flush=True)
 
-    print("\n=== ALL 8 BACKEND TESTS PASSED ===", flush=True)
+    # 9. Security headers, CSRF origin check, and rate limiting
+    import asyncio
+    import httpx
+    from backend.security import rate_limiter
+
+    async def test_security():
+        rate_limiter.reset()
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            home = await client.get("/")
+            assert home.status_code == 200
+            assert home.headers.get("x-content-type-options") == "nosniff"
+            assert home.headers.get("x-frame-options") == "SAMEORIGIN"
+            assert "default-src 'self'" in home.headers.get("content-security-policy", "")
+
+            evil = await client.post(
+                "/api/auth/logout",
+                headers={"Origin": "https://evil.example"},
+            )
+            assert evil.status_code == 403
+
+            for _ in range(10):
+                res = await client.post(
+                    "/api/auth/login",
+                    json={"email": "a@b.com", "password": "password123"},
+                    headers={"Origin": "http://test"},
+                )
+                assert res.status_code != 429
+            blocked = await client.post(
+                "/api/auth/login",
+                json={"email": "a@b.com", "password": "password123"},
+                headers={"Origin": "http://test"},
+            )
+            assert blocked.status_code == 429
+            assert "retry-after" in blocked.headers
+        rate_limiter.reset()
+
+    asyncio.run(test_security())
+    print("PASS: security headers, CSRF origin check, and rate limiting", flush=True)
+
+    print("\n=== ALL 9 BACKEND TESTS PASSED ===", flush=True)
 
 
 if __name__ == "__main__":

@@ -213,7 +213,7 @@ function renderSavedDocuments() {
     btn.href = `/api/documents/${doc.id}/download?direct=1`;
     btn.target = '_blank';
     btn.rel = 'noopener';
-    btn.textContent = 'Descargar PDF ↓';
+    btn.textContent = 'Descargar PDF';
     li.append(info, btn);
     list.append(li);
   });
