@@ -2,6 +2,7 @@
 import argparse
 from collections import defaultdict
 import json
+from math import sin
 from pathlib import Path
 import random
 from statistics import median
@@ -68,6 +69,32 @@ def render(records, text, output, *, size_pt=15, spacing_mm=25*25.4/72,
     outlines = {}
     font_height = 8.5 * size_pt / 15
     gap = .6 * size_pt / 15 * letter_spacing_factor
+    x_heights = [
+        r["height"]
+        for c in "acemnorsuvwxz"
+        for r in banks["caracter"].get(c, ())
+        if r["height"] > 0
+    ]
+    if not x_heights:
+        x_heights = [
+            r["height"]
+            for variants in banks["caracter"].values()
+            for r in variants
+            if r["height"] > 0
+        ]
+    base_scale = font_height / median(x_heights) if x_heights else 1.0
+
+    def _pair_kerning(prev_label, next_label):
+        unit = size_pt / 15
+        if next_label in {".", ",", ";", ":", "!", "?"}:
+            return -0.25 * unit
+        if prev_label in {"T", "V", "W", "Y", "P", "F", "f", "r", "v", "w", "y"} and next_label in {
+            "a", "e", "i", "o", "u", "á", "é", "í", "ó", "ú"
+        }:
+            return -0.45 * unit
+        if prev_label.isalpha() and next_label.isalpha() and prev_label.islower() and next_label.islower():
+            return rng.uniform(-0.35, -0.1) * unit
+        return 0.0
 
     def shape(token):
         pieces = []
@@ -82,25 +109,30 @@ def render(records, text, output, *, size_pt=15, spacing_mm=25*25.4/72,
             candidates = [r for r in variants if r["id"] != previous.get(label)] or variants
             chosen = rng.choice(candidates)
             previous[label] = chosen["id"]
-            up,down = proportions(label)
-            scale = font_height*(up+down)/chosen["height"]
+            _, down = proportions(label)
+            scale = base_scale
             rise = chosen["height"]*scale-font_height*down
             if label in ("-", "_", "'", '"'):
                 scale = min(scale, font_height*.95/chosen["width"])
                 rise = font_height * {"-":.59,"_":.02,"'":1.5,'"':1.5}[label]
-            pieces.append((chosen, scale, rise))
+            kern = _pair_kerning(pieces[-1][0]["texto"], label) if pieces else 0.0
+            pieces.append((chosen, scale, rise, kern))
             token = token[len(label):]
         return pieces
 
     def draw_word(pdf, parts, x, y):
-        for record, scale, rise in parts:
+        unit = size_pt / 15
+        word_tilt = rng.uniform(-0.45, 0.45)
+        for index, (record, scale, rise, kern) in enumerate(parts):
+            if index:
+                x += kern
             path = pdf.beginPath()
             comma = record["texto"] == ","
             key = (record["id"],scale)
             if key not in outlines:
                 outlines[key] = [smooth_outline(contour) for contour in record["paths"] if len(contour)>=3]
-                if record["texto"].isalpha():
-                    outlines[key] = [inset_outline(loop,min(.43,.11/scale))
+                if record["texto"] not in {".", ","}:
+                    outlines[key] = [inset_outline(loop,min(.95,.22/scale))
                                      for loop in outlines[key]]
             for contour in outlines[key]:
                 previous = contour[-1]
@@ -117,11 +149,23 @@ def render(records, text, output, *, size_pt=15, spacing_mm=25*25.4/72,
                                  x+end[0]*scale,y+rise-end[1]*scale)
                     origin = end
                 path.close()
+            delta = rng.uniform(-0.025, 0.025)
+            ink_rgb = tuple(min(0.95, max(0.03, c + delta)) for c in color)
+            pdf.setFillColorRGB(*ink_rgb)
             if comma:
-                pdf.setStrokeColorRGB(*color)
-                pdf.setLineWidth(.23*size_pt/15)
+                pdf.setStrokeColorRGB(*ink_rgb)
+                pdf.setLineWidth(.23*unit)
                 pdf.setLineJoin(1)
+            jitter_y = 0.0 if record["texto"] in {".", ","} else (rng.uniform(-0.45, 0.45) * unit + sin(x * 0.025) * 0.35 * unit)
+            angle = 0.0 if record["texto"] in {".", ",", ":", ";"} else (word_tilt + rng.uniform(-0.65, 0.65))
+            cx = x + record["width"] * scale * 0.5
+            cy = y + rise - record["height"] * scale * 0.5
+            pdf.saveState()
+            pdf.translate(cx, cy + jitter_y)
+            pdf.rotate(angle)
+            pdf.translate(-cx, -cy)
             pdf.drawPath(path,stroke=comma,fill=1,fillMode=0)
+            pdf.restoreState()
             x += record["width"]*scale+gap
 
     pdf = canvas.Canvas(output if hasattr(output,"write") else str(output),
@@ -141,18 +185,21 @@ def render(records, text, output, *, size_pt=15, spacing_mm=25*25.4/72,
                 page_height-margins["top"]*mm-font_height*2,
                 margins["bottom"]*mm+font_height*.7)
 
+    def organic_left():
+        return left + rng.uniform(-0.7, 1.1) * mm * (size_pt / 15)
+
     left,right,top,bottom = page_bounds()
-    x,y = left,top
+    x,y = organic_left(),top
     pdf.setFillColorRGB(*color)
 
     def advance(distance):
         nonlocal x,y,page,left,right,top,bottom
-        x,y = left,y-distance
+        x,y = organic_left(),y-distance
         if y < bottom:
             pdf.showPage()
             page += 1
             left,right,top,bottom = page_bounds()
-            x,y = left,top
+            x,y = organic_left(),top
             pdf.setFillColorRGB(*color)
 
     lines = text.strip().splitlines()
@@ -161,11 +208,13 @@ def render(records, text, output, *, size_pt=15, spacing_mm=25*25.4/72,
             advance(line_height if line.strip() else line_height*.44)
         for token in line.split():
             parts = shape(token)
-            width = sum(r["width"]*scale+gap for r,scale,_ in parts)-gap
+            width = sum(r["width"]*scale+gap+kern for r,scale,_,kern in parts)-gap
             if width > right-left:
                 raise ValueError(f"Palabra demasiado ancha para A4: {token}")
             if x+width > right:
                 advance(line_height)
+                if x+width > right:
+                    x = max(left, right - width)
             draw_word(pdf,parts,x,y)
             x += width+6*size_pt/15*word_spacing_factor
     pdf.save()
