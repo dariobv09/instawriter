@@ -710,6 +710,80 @@ $('download-pdf').onclick = () => {
   toast('Descargando PDF con tu letra…');
 };
 
+const notebookDraft = { odd: null, even: null, spacingMm: null };
+
+function notebookStorageKey() {
+  return `iw_notebooks_${state.user?.id || 'local'}`;
+}
+
+function loadSavedNotebooks() {
+  try {
+    return JSON.parse(localStorage.getItem(notebookStorageKey()) || '[]');
+  } catch (_) {
+    return [];
+  }
+}
+
+function saveNotebooksList(items) {
+  localStorage.setItem(notebookStorageKey(), JSON.stringify(items));
+}
+
+function applyNotebookClone(item) {
+  if (item.odd?.margins) margins.odd = { ...margins.odd, ...item.odd.margins };
+  if (item.even?.margins) margins.even = { ...margins.even, ...item.even.margins };
+  syncMarginInputs();
+  if (item.spacingMm && $('spacing-mm')) $('spacing-mm').value = item.spacingMm;
+  const preview = item.odd?.preview_data_url || item.even?.preview_data_url || '';
+  if ($('notebook-bg')) {
+    if (preview) {
+      $('notebook-bg').src = preview;
+      $('notebook-bg').hidden = false;
+    } else {
+      $('notebook-bg').hidden = true;
+    }
+  }
+  invalidatePreview();
+  $('notebook-status').textContent = `Plantilla "${item.name}" aplicada.`;
+}
+
+function renderSavedNotebooks() {
+  const list = $('saved-notebooks-list');
+  if (!list) return;
+  const items = loadSavedNotebooks();
+  list.replaceChildren();
+  items.forEach((item, idx) => {
+    const li = document.createElement('li');
+    li.className = 'doc-item';
+    const info = document.createElement('div');
+    const title = document.createElement('strong');
+    title.textContent = item.name;
+    const meta = document.createElement('span');
+    const faces = [item.odd ? 'impar' : null, item.even ? 'par' : null].filter(Boolean).join(' y ');
+    meta.textContent = `${faces ? 'Caras: ' + faces : 'Márgenes'}${item.spacingMm ? ' · ' + item.spacingMm + ' mm' : ''}`;
+    info.append(title, meta);
+
+    const actions = document.createElement('div');
+    actions.className = 'notebook-item-actions';
+    const useBtn = document.createElement('button');
+    useBtn.type = 'button';
+    useBtn.className = 'slot-pick';
+    useBtn.textContent = 'Usar';
+    useBtn.onclick = () => applyNotebookClone(item);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'text-link';
+    delBtn.textContent = 'Borrar';
+    delBtn.onclick = () => {
+      const next = loadSavedNotebooks().filter((_, i) => i !== idx);
+      saveNotebooksList(next);
+      renderSavedNotebooks();
+    };
+    actions.append(useBtn, delBtn);
+    li.append(info, actions);
+    list.append(li);
+  });
+}
+
 for (const side of ['odd', 'even']) {
   const input = $(`notebook-${side}`);
   if (!input) continue;
@@ -729,6 +803,8 @@ for (const side of ['odd', 'even']) {
       form.append('side', side);
       form.append('file', await preparePhoto(file));
       const res = await api('/api/documents/analyze-notebook', { method: 'POST', body: form });
+      notebookDraft[side] = { margins: res.margins, preview_data_url: res.preview_data_url };
+      if (res.grid_mm) notebookDraft.spacingMm = res.grid_mm;
       if (res.margins) {
         margins[side] = { ...margins[side], ...res.margins };
         syncMarginInputs();
@@ -749,6 +825,32 @@ for (const side of ['odd', 'even']) {
     }
   };
 }
+
+if ($('save-notebook')) {
+  $('save-notebook').onclick = () => {
+    const name = ($('notebook-name')?.value || '').trim();
+    if (!name) {
+      toast('Ponle un nombre a la clonación (ej: Hoja de libreta Oxford).');
+      $('notebook-name')?.focus();
+      return;
+    }
+    readMargins();
+    const spacingInput = Number($('spacing-mm')?.value);
+    const entry = {
+      name,
+      odd: notebookDraft.odd || { margins: { ...margins.odd }, preview_data_url: '' },
+      even: notebookDraft.even || { margins: { ...margins.even }, preview_data_url: '' },
+      spacingMm: Number.isFinite(spacingInput) ? spacingInput : notebookDraft.spacingMm,
+    };
+    const items = loadSavedNotebooks().filter(i => i.name.toLowerCase() !== name.toLowerCase());
+    items.unshift(entry);
+    saveNotebooksList(items.slice(0, 15));
+    if ($('notebook-name')) $('notebook-name').value = '';
+    renderSavedNotebooks();
+    $('notebook-status').textContent = `Clonación "${name}" guardada.`;
+  };
+}
+renderSavedNotebooks();
 
 // --- Ajustes, cierre de sesión y borrado ---
 $('logout-btn').onclick = async () => {
@@ -856,6 +958,7 @@ async function init() {
     state.user = null;
   }
   updateUserUI();
+  renderSavedNotebooks();
   routeView();
 }
 
