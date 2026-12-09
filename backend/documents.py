@@ -3,15 +3,17 @@ import io
 import json
 from typing import Literal
 from uuid import uuid4
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from backend import supabase_client as sb
 from backend.auth import AuthenticatedUser, get_current_user
-from backend.config import MAX_TEXT_CHARS
+from backend.config import MAX_SHEET_BYTES, MAX_TEXT_CHARS
 from backend.libraries import require_owned_library, validate_uuid
+from backend.notebook_analyzer import analyze_notebook_page
+from backend.sheets import sniff_image_type, validate_image_dimensions
 from base_letra.probar_base import render
 
 router = APIRouter(prefix="/api/documents", tags=["documents"])
@@ -30,7 +32,7 @@ class GenerateDocumentPayload(BaseModel):
     text: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
     size_pt: float = Field(default=15, ge=10, le=20)
     ink: Literal["black", "blue"] = "black"
-    spacing_mm: float = Field(default=10, ge=4, le=25)
+    spacing_mm: float = Field(default=10, ge=2, le=25)
     word_spacing_factor: float = Field(default=1.0, ge=0.5, le=2.5)
     letter_spacing_factor: float = Field(default=1.0, ge=0.5, le=2.5)
     margins_odd: MarginsPayload = Field(
@@ -127,3 +129,19 @@ async def download_document(
 
     url = await sb.storage_create_signed_url("documents", doc["pdf_path"], expires_in=300)
     return {"url": url, "expires_in": 300}
+
+
+@router.post("/analyze-notebook")
+async def analyze_notebook(
+    side: Literal["odd", "even"] = Form(...),
+    file: UploadFile = File(...),
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    data = await file.read(MAX_SHEET_BYTES + 1)
+    if not data:
+        raise HTTPException(status_code=400, detail="La imagen está vacía.")
+    if len(data) > MAX_SHEET_BYTES:
+        raise HTTPException(status_code=413, detail="La foto supera el límite de 15 MB.")
+    sniff_image_type(data)
+    await run_in_threadpool(validate_image_dimensions, data)
+    return await run_in_threadpool(analyze_notebook_page, data, side)

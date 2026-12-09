@@ -662,7 +662,7 @@ $('format-form').onsubmit = async e => {
   try {
     const docTitle = ($('doc-title')?.value || '').trim() || 'Documento InstaWriter';
     const spacingInput = Number($('spacing-mm')?.value);
-    const spacingMm = Number.isFinite(spacingInput) && spacingInput >= 4 ? spacingInput : (state.spacingOverride ?? 10);
+    const spacingMm = Number.isFinite(spacingInput) && spacingInput >= 2 ? spacingInput : (state.spacingOverride ?? 10);
     const res = await api('/api/documents/generate', {
       method: 'POST',
       body: {
@@ -709,6 +709,46 @@ $('download-pdf').onclick = () => {
   window.open(`/api/documents/${state.lastDoc.id}/download?direct=1`, '_blank', 'noopener');
   toast('Descargando PDF con tu letra…');
 };
+
+for (const side of ['odd', 'even']) {
+  const input = $(`notebook-${side}`);
+  if (!input) continue;
+  input.onchange = async () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    const err = validateSheetFile(file);
+    if (err) {
+      toast(err);
+      input.value = '';
+      return;
+    }
+    const label = side === 'odd' ? 'Hoja impar' : 'Hoja par';
+    $('notebook-status').textContent = `Analizando ${label.toLowerCase()}…`;
+    try {
+      const form = new FormData();
+      form.append('side', side);
+      form.append('file', await preparePhoto(file));
+      const res = await api('/api/documents/analyze-notebook', { method: 'POST', body: form });
+      if (res.margins) {
+        margins[side] = { ...margins[side], ...res.margins };
+        syncMarginInputs();
+      }
+      if (res.grid_mm && $('spacing-mm')) {
+        $('spacing-mm').value = res.grid_mm;
+      }
+      if (res.preview_data_url && $('notebook-bg')) {
+        $('notebook-bg').src = res.preview_data_url;
+        $('notebook-bg').hidden = false;
+      }
+      invalidatePreview();
+      $('notebook-status').textContent = `${label} analizada: cuadrícula ~${res.grid_mm} mm y márgenes aplicados.`;
+    } catch (e) {
+      $('notebook-status').textContent = e.message;
+    } finally {
+      input.value = '';
+    }
+  };
+}
 
 // --- Ajustes, cierre de sesión y borrado ---
 $('logout-btn').onclick = async () => {

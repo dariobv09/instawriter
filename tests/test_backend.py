@@ -138,7 +138,26 @@ def run_tests():
     asyncio.run(test_security())
     print("PASS: security headers, CSRF origin check, and rate limiting", flush=True)
 
-    print("\n=== ALL 9 BACKEND TESTS PASSED ===", flush=True)
+    # 10. Notebook page analyzer
+    import io
+    from PIL import Image, ImageDraw
+    from backend.notebook_analyzer import analyze_notebook_page
+
+    nb_img = Image.new("RGB", (630, 891), "white")
+    nb_draw = ImageDraw.Draw(nb_img)
+    for y_mm in range(20, 275, 5):
+        py = int(y_mm * 3)
+        nb_draw.line((45, py, 585, py), fill="#b8c4d0", width=1)
+    nb_draw.line((75, 60, 75, 825), fill="#d88", width=2)
+    nb_buf = io.BytesIO()
+    nb_img.save(nb_buf, format="PNG")
+    nb_res = analyze_notebook_page(nb_buf.getvalue(), "odd")
+    assert nb_res["side"] == "odd"
+    assert 4.0 <= nb_res["grid_mm"] <= 6.0
+    assert nb_res["preview_data_url"].startswith("data:image/jpeg;base64,")
+    print("PASS: notebook page analyzer", flush=True)
+
+    print("\n=== ALL 10 BACKEND TESTS PASSED ===", flush=True)
 
 
 if __name__ == "__main__":

@@ -69,20 +69,6 @@ def render(records, text, output, *, size_pt=15, spacing_mm=25*25.4/72,
     outlines = {}
     font_height = 8.5 * size_pt / 15
     gap = .6 * size_pt / 15 * letter_spacing_factor
-    x_heights = [
-        r["height"]
-        for c in "acemnorsuvwxz"
-        for r in banks["caracter"].get(c, ())
-        if r["height"] > 0
-    ]
-    if not x_heights:
-        x_heights = [
-            r["height"]
-            for variants in banks["caracter"].values()
-            for r in variants
-            if r["height"] > 0
-        ]
-    base_scale = font_height / median(x_heights) if x_heights else 1.0
 
     def _pair_kerning(prev_label, next_label):
         unit = size_pt / 15
@@ -109,8 +95,8 @@ def render(records, text, output, *, size_pt=15, spacing_mm=25*25.4/72,
             candidates = [r for r in variants if r["id"] != previous.get(label)] or variants
             chosen = rng.choice(candidates)
             previous[label] = chosen["id"]
-            _, down = proportions(label)
-            scale = base_scale
+            up, down = proportions(label)
+            scale = font_height*(up+down)/chosen["height"]
             rise = chosen["height"]*scale-font_height*down
             if label in ("-", "_", "'", '"'):
                 scale = min(scale, font_height*.95/chosen["width"])
@@ -173,7 +159,7 @@ def render(records, text, output, *, size_pt=15, spacing_mm=25*25.4/72,
     pdf.setTitle(title)
     page_width, page_height = A4
     mm = 72/25.4
-    line_height = max(spacing_mm*mm,font_height*2.7)
+    line_height = spacing_mm * mm + font_height * 1.45
     page = 1
     color = (.08,.15,.41) if ink == "blue" else (.08,.08,.08)
 
@@ -182,24 +168,21 @@ def render(records, text, output, *, size_pt=15, spacing_mm=25*25.4/72,
         if not margins:
             return 62,page_width-53,page_height-75,54
         return (margins["left"]*mm,page_width-margins["right"]*mm,
-                page_height-margins["top"]*mm-font_height*2,
-                margins["bottom"]*mm+font_height*.7)
-
-    def organic_left():
-        return left + rng.uniform(-0.7, 1.1) * mm * (size_pt / 15)
+                page_height-margins["top"]*mm-font_height*1.53,
+                margins["bottom"]*mm+font_height*.58)
 
     left,right,top,bottom = page_bounds()
-    x,y = organic_left(),top
+    x,y = left,top
     pdf.setFillColorRGB(*color)
 
     def advance(distance):
         nonlocal x,y,page,left,right,top,bottom
-        x,y = organic_left(),y-distance
+        x,y = left,y-distance
         if y < bottom:
             pdf.showPage()
             page += 1
             left,right,top,bottom = page_bounds()
-            x,y = organic_left(),top
+            x,y = left,top
             pdf.setFillColorRGB(*color)
 
     lines = text.strip().splitlines()
