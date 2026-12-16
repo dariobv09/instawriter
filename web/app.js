@@ -633,8 +633,43 @@ function invalidatePreview() {
   $('text-next').textContent = state.lastDoc ? 'Actualizar vista previa' : 'Pasar a mi letra';
 }
 
+let previewZoom = 1;
+let previewExpanded = false;
+
+function applyPreviewZoom() {
+  const stage = $('paper-stage');
+  const box = $('paper-preview');
+  const pct = `${Math.round(previewZoom * 100)}%`;
+  if (stage) stage.style.width = previewZoom > 1 ? `${previewZoom * 100}%` : '';
+  if (box) box.classList.toggle('is-zoomed', previewZoom > 1);
+  if ($('zoom-indicator')) $('zoom-indicator').textContent = pct;
+  if ($('report-zoom-level')) $('report-zoom-level').textContent = pct;
+  if ($('zoom-out')) $('zoom-out').disabled = previewZoom <= 1;
+  if ($('report-zoom-out')) $('report-zoom-out').disabled = previewZoom <= 1;
+  if ($('zoom-in')) $('zoom-in').disabled = previewZoom >= 3;
+  if ($('report-zoom-in')) $('report-zoom-in').disabled = previewZoom >= 3;
+}
+
+function setPreviewZoom(next) {
+  previewZoom = Math.max(1, Math.min(3, Math.round(next * 2) / 2));
+  applyPreviewZoom();
+}
+
+function setPreviewExpanded(on) {
+  previewExpanded = Boolean(on);
+  document.body.classList.toggle('is-expanded', previewExpanded);
+  if ($('zoom-expand')) {
+    $('zoom-expand').textContent = previewExpanded ? '✕' : '⤢';
+    $('zoom-expand').title = previewExpanded ? 'Cerrar vista ampliada' : 'Ampliar vista';
+  }
+  $('spotlight-backdrop').hidden = !(previewExpanded || reportState.active);
+}
+
 function clearPreview() {
   exitReportMode();
+  setPreviewExpanded(false);
+  setPreviewZoom(1);
+  $('paper-stage').hidden = true;
   $('preview-img').hidden = true;
   $('preview-img').removeAttribute('src');
   $('preview-pager').hidden = true;
@@ -650,16 +685,21 @@ function loadPreviewPage(pageNum) {
   const ver = state.previewVersion || Date.now();
   const img = $('preview-img');
   img.src = `/api/documents/${state.lastDoc.id}/preview-image?page=${page}&v=${ver}`;
+  $('paper-stage').hidden = false;
   img.hidden = false;
   $('preview-empty').hidden = true;
-  $('preview-pager').hidden = total <= 1;
+  $('preview-pager').hidden = false;
   $('page-indicator').textContent = `${page} / ${total}`;
   $('prev-page').disabled = page <= 1;
   $('next-page').disabled = page >= total;
+  applyPreviewZoom();
 }
 
 $('prev-page').onclick = () => loadPreviewPage((state.previewPage || 1) - 1);
 $('next-page').onclick = () => loadPreviewPage((state.previewPage || 1) + 1);
+$('zoom-in').onclick = () => setPreviewZoom(previewZoom + 0.5);
+$('zoom-out').onclick = () => setPreviewZoom(previewZoom - 0.5);
+$('zoom-expand').onclick = () => setPreviewExpanded(!previewExpanded);
 
 const reportState = { active: false, tool: 'pen', drawing: false, bbox: null, lastPt: null };
 
@@ -673,6 +713,7 @@ function setReportTool(tool) {
 
 function enterReportMode() {
   if (!state.lastDoc?.id) return;
+  setPreviewExpanded(false);
   reportState.active = true;
   reportState.bbox = null;
   document.body.classList.add('is-reporting');
@@ -681,12 +722,13 @@ function enterReportMode() {
   $('report-popover').hidden = true;
   $('report-comment').value = '';
   const canvas = $('draw-canvas');
-  const box = $('paper-preview').getBoundingClientRect();
+  const box = $('paper-stage').getBoundingClientRect();
   canvas.width = Math.max(1, Math.round(box.width));
   canvas.height = Math.max(1, Math.round(box.height));
   canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
   canvas.hidden = false;
   setReportTool('pen');
+  applyPreviewZoom();
 }
 
 function exitReportMode() {
@@ -694,7 +736,7 @@ function exitReportMode() {
   reportState.drawing = false;
   reportState.bbox = null;
   document.body.classList.remove('is-reporting');
-  $('spotlight-backdrop').hidden = true;
+  $('spotlight-backdrop').hidden = !previewExpanded;
   $('report-toolbar').hidden = true;
   $('draw-canvas').hidden = true;
   $('report-popover').hidden = true;
@@ -711,8 +753,19 @@ function canvasNormPoint(e) {
 $('report-error-btn').onclick = enterReportMode;
 $('tool-pen').onclick = () => setReportTool('pen');
 $('tool-eraser').onclick = () => setReportTool('eraser');
+$('report-zoom-in').onclick = () => setPreviewZoom(previewZoom + 0.5);
+$('report-zoom-out').onclick = () => setPreviewZoom(previewZoom - 0.5);
 $('tool-cancel').onclick = exitReportMode;
-$('spotlight-backdrop').onclick = e => { e.stopPropagation(); };
+$('spotlight-backdrop').onclick = e => {
+  e.stopPropagation();
+  if (previewExpanded && !reportState.active) setPreviewExpanded(false);
+};
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    if (reportState.active) exitReportMode();
+    else if (previewExpanded) setPreviewExpanded(false);
+  }
+});
 
 $('draw-canvas').addEventListener('pointerdown', e => {
   if (!reportState.active) return;
