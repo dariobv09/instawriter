@@ -14,7 +14,7 @@ from backend.config import MAX_SHEET_BYTES, MAX_TEXT_CHARS
 from backend.libraries import require_owned_library, validate_uuid
 from backend.notebook_analyzer import analyze_notebook_page
 from backend.sheets import sniff_image_type, validate_image_dimensions
-from base_letra.probar_base import render
+from base_letra.probar_base import render, render_preview_png
 
 router = APIRouter(prefix="/api/documents", tags=["documents"])
 
@@ -58,8 +58,9 @@ async def generate_document(
     settings = payload.model_dump(exclude={"library_id", "text", "return_pdf", "title"})
     output = io.BytesIO()
     try:
-        pages = await run_in_threadpool(render, records, payload.text, output,
-                                        title=payload.title, **settings)
+        pages, boxes = await run_in_threadpool(
+            render, records, payload.text, output, title=payload.title, collect_boxes=True, **settings
+        )
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     pdf = output.getvalue()
@@ -67,7 +68,15 @@ async def generate_document(
         return Response(pdf,media_type="application/pdf",headers={"Cache-Control":"no-store"})
     did = str(uuid4())
     path = f"{user.id}/{lib['id']}/{did}.pdf"
+    boxes_path = f"{user.id}/{lib['id']}/doc-boxes/{did}.json"
     await sb.storage_upload("documents",path,pdf,"application/pdf",upsert=False)
+    await sb.storage_upload(
+        "libraries",
+        boxes_path,
+        json.dumps(boxes, ensure_ascii=False).encode("utf-8"),
+        "application/json",
+        upsert=True,
+    )
     rows = await sb.rest_request("POST","documents",use_service_role=True,prefer="return=representation",
                                  json_body={"id":did,"user_id":user.id,"library_id":lib["id"],
                                             "title":payload.title,"text_content":payload.text,
@@ -75,7 +84,8 @@ async def generate_document(
                                             "pdf_path":path,"page_count":pages})
     route = f"/api/documents/{did}/download"
     return {"document":rows[0],"page_count":pages,"download_url":route+"?direct=1",
-            "preview_url":route+"?direct=1&inline=1"}
+            "preview_url":route+"?direct=1&inline=1",
+            "preview_image_url":f"/api/documents/{did}/preview-image?page=1"}
 
 
 @router.get("")
@@ -129,6 +139,45 @@ async def download_document(
 
     url = await sb.storage_create_signed_url("documents", doc["pdf_path"], expires_in=300)
     return {"url": url, "expires_in": 300}
+
+
+@router.get("/{document_id}/preview-image")
+async def preview_document_image(
+    document_id: str,
+    page: int = Query(default=1, ge=1, le=200),
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    did = validate_uuid(document_id, "document_id")
+    rows = await sb.rest_request(
+        "GET",
+        "documents",
+        user_token=user.access_token,
+        params={
+            "select": "id,user_id,library_id,text_content,settings_json,status,page_count",
+            "id": f"eq.{did}",
+        },
+    )
+    if not rows or rows[0].get("user_id") != user.id:
+        raise HTTPException(status_code=404, detail="Documento no encontrado.")
+    doc = rows[0]
+    if doc.get("status") != "ready":
+        raise HTTPException(status_code=409, detail="El documento aún no está listo.")
+    if doc.get("page_count") and page > doc["page_count"]:
+        raise HTTPException(status_code=404, detail="Página no encontrada.")
+    lib = await require_owned_library(doc["library_id"], user)
+    bank_path = lib.get("storage_path") or ""
+    if not bank_path:
+        raise HTTPException(status_code=409, detail="Biblioteca no disponible.")
+    records = json.loads(await sb.storage_download("libraries", bank_path))
+    settings = doc.get("settings_json") or {}
+    png_bytes = await run_in_threadpool(
+        render_preview_png, records, doc["text_content"], page_num=page, **settings
+    )
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.post("/analyze-notebook")

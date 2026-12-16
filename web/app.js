@@ -629,15 +629,213 @@ function readMargins() {
 function invalidatePreview() {
   $('preview-stale').hidden = !state.lastDoc;
   $('editor-download').hidden = true;
+  if ($('report-error-btn')) $('report-error-btn').hidden = true;
   $('text-next').textContent = state.lastDoc ? 'Actualizar vista previa' : 'Pasar a mi letra';
 }
 
 function clearPreview() {
-  $('pdf-preview').hidden = true;
-  $('pdf-preview').removeAttribute('src');
+  exitReportMode();
+  $('preview-img').hidden = true;
+  $('preview-img').removeAttribute('src');
+  $('preview-pager').hidden = true;
   $('preview-empty').hidden = false;
   invalidatePreview();
 }
+
+function loadPreviewPage(pageNum) {
+  if (!state.lastDoc?.id) return;
+  const total = state.lastDoc.page_count || 1;
+  const page = Math.max(1, Math.min(total, pageNum));
+  state.previewPage = page;
+  const ver = state.previewVersion || Date.now();
+  const img = $('preview-img');
+  img.src = `/api/documents/${state.lastDoc.id}/preview-image?page=${page}&v=${ver}`;
+  img.hidden = false;
+  $('preview-empty').hidden = true;
+  $('preview-pager').hidden = total <= 1;
+  $('page-indicator').textContent = `${page} / ${total}`;
+  $('prev-page').disabled = page <= 1;
+  $('next-page').disabled = page >= total;
+}
+
+$('prev-page').onclick = () => loadPreviewPage((state.previewPage || 1) - 1);
+$('next-page').onclick = () => loadPreviewPage((state.previewPage || 1) + 1);
+
+const reportState = { active: false, tool: 'pen', drawing: false, bbox: null, lastPt: null };
+
+function setReportTool(tool) {
+  reportState.tool = tool;
+  $('tool-pen').classList.toggle('active', tool === 'pen');
+  $('tool-pen').setAttribute('aria-pressed', String(tool === 'pen'));
+  $('tool-eraser').classList.toggle('active', tool === 'eraser');
+  $('tool-eraser').setAttribute('aria-pressed', String(tool === 'eraser'));
+}
+
+function enterReportMode() {
+  if (!state.lastDoc?.id) return;
+  reportState.active = true;
+  reportState.bbox = null;
+  document.body.classList.add('is-reporting');
+  $('spotlight-backdrop').hidden = false;
+  $('report-toolbar').hidden = false;
+  $('report-popover').hidden = true;
+  $('report-comment').value = '';
+  const canvas = $('draw-canvas');
+  const box = $('paper-preview').getBoundingClientRect();
+  canvas.width = Math.max(1, Math.round(box.width));
+  canvas.height = Math.max(1, Math.round(box.height));
+  canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+  canvas.hidden = false;
+  setReportTool('pen');
+}
+
+function exitReportMode() {
+  reportState.active = false;
+  reportState.drawing = false;
+  reportState.bbox = null;
+  document.body.classList.remove('is-reporting');
+  $('spotlight-backdrop').hidden = true;
+  $('report-toolbar').hidden = true;
+  $('draw-canvas').hidden = true;
+  $('report-popover').hidden = true;
+  $('report-comment').value = '';
+}
+
+function canvasNormPoint(e) {
+  const rect = $('draw-canvas').getBoundingClientRect();
+  const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+  const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+  return { nx, ny, x: nx * $('draw-canvas').width, y: ny * $('draw-canvas').height };
+}
+
+$('report-error-btn').onclick = enterReportMode;
+$('tool-pen').onclick = () => setReportTool('pen');
+$('tool-eraser').onclick = () => setReportTool('eraser');
+$('tool-cancel').onclick = exitReportMode;
+$('spotlight-backdrop').onclick = e => { e.stopPropagation(); };
+
+$('draw-canvas').addEventListener('pointerdown', e => {
+  if (!reportState.active) return;
+  e.preventDefault();
+  $('draw-canvas').setPointerCapture(e.pointerId);
+  reportState.drawing = true;
+  const pt = canvasNormPoint(e);
+  reportState.lastPt = pt;
+  if (reportState.tool === 'pen') {
+    if (!reportState.bbox) {
+      reportState.bbox = { x0: pt.nx, y0: pt.ny, x1: pt.nx, y1: pt.ny };
+    } else {
+      reportState.bbox.x0 = Math.min(reportState.bbox.x0, pt.nx);
+      reportState.bbox.y0 = Math.min(reportState.bbox.y0, pt.ny);
+      reportState.bbox.x1 = Math.max(reportState.bbox.x1, pt.nx);
+      reportState.bbox.y1 = Math.max(reportState.bbox.y1, pt.ny);
+    }
+  }
+});
+
+$('draw-canvas').addEventListener('pointermove', e => {
+  if (!reportState.drawing) return;
+  const pt = canvasNormPoint(e);
+  const ctx = $('draw-canvas').getContext('2d');
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  if (reportState.tool === 'eraser') {
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.lineWidth = 20;
+  } else {
+    ctx.strokeStyle = '#c93b2b';
+    ctx.lineWidth = 3;
+    if (reportState.bbox) {
+      reportState.bbox.x0 = Math.min(reportState.bbox.x0, pt.nx);
+      reportState.bbox.y0 = Math.min(reportState.bbox.y0, pt.ny);
+      reportState.bbox.x1 = Math.max(reportState.bbox.x1, pt.nx);
+      reportState.bbox.y1 = Math.max(reportState.bbox.y1, pt.ny);
+    }
+  }
+  ctx.beginPath();
+  ctx.moveTo(reportState.lastPt.x, reportState.lastPt.y);
+  ctx.lineTo(pt.x, pt.y);
+  ctx.stroke();
+  ctx.restore();
+  reportState.lastPt = pt;
+});
+
+function finishStroke() {
+  if (!reportState.drawing) return;
+  reportState.drawing = false;
+  if (reportState.tool === 'pen' && reportState.bbox) {
+    $('report-popover').hidden = false;
+    $('report-comment').focus();
+  }
+}
+
+$('draw-canvas').addEventListener('pointerup', finishStroke);
+$('draw-canvas').addEventListener('pointercancel', finishStroke);
+
+function buildCropDataUrl(bbox) {
+  const img = $('preview-img');
+  if (!img.naturalWidth || !img.naturalHeight) return null;
+  const pad = 0.04;
+  const x0 = Math.max(0, bbox.x0 - pad);
+  const y0 = Math.max(0, bbox.y0 - pad);
+  const x1 = Math.min(1, bbox.x1 + pad);
+  const y1 = Math.min(1, bbox.y1 + pad);
+  const sx = Math.floor(x0 * img.naturalWidth);
+  const sy = Math.floor(y0 * img.naturalHeight);
+  const sw = Math.max(24, Math.ceil((x1 - x0) * img.naturalWidth));
+  const sh = Math.max(24, Math.ceil((y1 - y0) * img.naturalHeight));
+  const off = document.createElement('canvas');
+  off.width = sw;
+  off.height = sh;
+  off.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+  return off.toDataURL('image/png');
+}
+
+async function submitReportFix() {
+  const comment = $('report-comment').value.trim();
+  if (!reportState.bbox) {
+    toast('Rodea primero la zona con el bolígrafo.');
+    return;
+  }
+  if (comment.length < 2) {
+    toast('Escribe brevemente cuál es el error.');
+    $('report-comment').focus();
+    return;
+  }
+  const btn = $('report-submit');
+  btn.disabled = true;
+  btn.textContent = 'Arreglando…';
+  try {
+    const res = await api(`/api/documents/${state.lastDoc.id}/fix`, {
+      method: 'POST',
+      body: {
+        page: state.previewPage || 1,
+        bbox: reportState.bbox,
+        comment,
+        crop_data_url: buildCropDataUrl(reportState.bbox),
+      },
+    });
+    state.previewVersion = Date.now();
+    if (res.page_count) state.lastDoc.page_count = res.page_count;
+    loadPreviewPage(state.previewPage || 1);
+    exitReportMode();
+    toast(res.message || 'Error corregido en tu biblioteca.');
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Arreglar';
+  }
+}
+
+$('report-submit').onclick = submitReportFix;
+$('report-comment').addEventListener('keydown', e => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    submitReportFix();
+  }
+});
 
 $('format-form').oninput = invalidatePreview;
 $('format-form').onsubmit = async e => {
@@ -683,14 +881,13 @@ $('format-form').onsubmit = async e => {
       page_count: res.page_count,
       download_url: res.download_url,
     };
-    const frame = $('pdf-preview');
-    frame.src = res.preview_url;
-    frame.hidden = false;
-    $('preview-empty').hidden = true;
+    state.previewVersion = Date.now();
+    loadPreviewPage(1);
     $('editor-download').href = res.download_url;
     readMargins();
     const fresh = snapshot === JSON.stringify([$('text').value, margins, Array.from(new FormData($('format-form'))), $('doc-title').value]);
     $('editor-download').hidden = !fresh;
+    $('report-error-btn').hidden = !fresh;
     $('preview-stale').hidden = fresh;
     await loadDocuments().catch(() => {});
   } catch (err) {

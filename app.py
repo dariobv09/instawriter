@@ -1,5 +1,6 @@
 """Public web entrypoint; private handwriting data is not served here."""
 import asyncio
+import os
 from pathlib import Path
 import time
 import httpx
@@ -14,6 +15,7 @@ from backend.config import (
     get_supabase_url,
 )
 from backend.documents import router as documents_router
+from backend.fixes import router as fixes_router
 from backend.libraries import router as libraries_router
 from backend.security import security_middleware
 from backend.sheets import router as sheets_router
@@ -24,11 +26,17 @@ app.middleware("http")(security_middleware)
 WEB = Path(__file__).resolve().parent / "web"
 app.mount("/assets", StaticFiles(directory=WEB), name="assets")
 
+if os.getenv("INSTAWRITER_LOCAL_DEMO") == "1":
+    from backend.local_demo import router as local_demo_router
+
+    app.include_router(local_demo_router)
+
 app.include_router(auth_router)
 app.include_router(libraries_router)
 app.include_router(sheets_router)
 app.include_router(worksheet_router)
 app.include_router(documents_router)
+app.include_router(fixes_router)
 
 
 @app.get("/", response_class=HTMLResponse)
